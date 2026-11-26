@@ -530,6 +530,9 @@ class XubioClient:
                 "(monotributistas)."
             )
 
+        # Antes de crear el proveedor: un tipo sin equivalente en Xubio no
+        # tiene que dejar un proveedor dado de alta para nada.
+        mapeo.tipo_xubio(compra.tipo_cbte)
         proveedor_id = self.asegurar_proveedor(compra)
         payload = mapeo.armar_payload_compra(
             compra,

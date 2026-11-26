@@ -214,6 +214,12 @@ def test_proveedor_nuevo_con_cuit_formateado():
     assert datos["cuit"] == "30-71234567-1"
     assert datos["identificacionTributaria"] == {"ID": 9}
     assert len(datos["nombre"]) <= 30
+    # Xubio exige la categoría fiscal; una factura B la emite un inscripto.
+    assert datos["categoriaFiscal"] == {"ID": 1}
+
+
+def test_quien_emite_factura_c_se_da_de_alta_como_monotributista():
+    assert mapeo.datos_proveedor_xubio(compra(tipo=11))["categoriaFiscal"] == {"ID": 4}
 
 
 # --- Control de duplicados contra Xubio ---

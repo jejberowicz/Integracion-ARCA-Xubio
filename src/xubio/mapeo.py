@@ -308,11 +308,31 @@ CONFIG_COMPRAS = "compras"
 MODO_COMPRAS_SIN_IVA = "sin_iva"
 
 
+# Categorías fiscales de Xubio, leídas de los proveedores existentes.
+CATEGORIA_RESPONSABLE_INSCRIPTO = 1
+CATEGORIA_MONOTRIBUTISTA = 4
+
+
+def categoria_fiscal_emisor(tipo_cbte: int) -> int:
+    """Categoría fiscal del emisor deducida de la letra del comprobante.
+
+    A, B y M solo las emite un responsable inscripto. La C la emiten
+    monotributistas y exentos: se asume monotributista, que es lo habitual. Si
+    el proveedor es exento, se corrige a mano en Xubio una sola vez.
+    """
+    return (
+        CATEGORIA_MONOTRIBUTISTA
+        if letra_comprobante(tipo_cbte) == "C"
+        else CATEGORIA_RESPONSABLE_INSCRIPTO
+    )
+
+
 def datos_proveedor_xubio(compra) -> dict:
     """Datos para dar de alta al emisor como proveedor en Xubio.
 
     El detalle de un proveedor de la API trae el CUIT en ``cuit`` (minúscula),
-    no en ``CUIT`` como los clientes.
+    no en ``CUIT`` como los clientes. La categoría fiscal es obligatoria: sin
+    ella Xubio rechaza con "Debe indicar la categoría fiscal".
     """
     nombre = (compra.emisor_nombre or f"CUIT {compra.emisor_cuit}")[:LARGO_NOMBRE_CLIENTE]
     return {
@@ -320,6 +340,7 @@ def datos_proveedor_xubio(compra) -> dict:
         "razonSocial": nombre,
         "cuit": formatear_cuit(compra.emisor_cuit),
         "identificacionTributaria": {"ID": IDENTIFICACION_CUIT},
+        "categoriaFiscal": {"ID": categoria_fiscal_emisor(compra.tipo_cbte)},
     }
 
 
