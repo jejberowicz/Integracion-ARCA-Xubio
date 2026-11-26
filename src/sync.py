@@ -487,9 +487,28 @@ def _necesita_una_persona(exc: Exception) -> bool:
     )
 
 
-def rango_por_defecto(cliente: Cliente, dias_atras: int = 31) -> tuple[dt.date, dt.date]:
-    """Desde el último sync (con solape de un día) hasta hoy."""
-    hoy = dt.date.today()
+def rango_por_defecto(
+    cliente: Cliente, dias_atras: int = 31, hoy: dt.date | None = None
+) -> tuple[dt.date, dt.date]:
+    """Qué período cubre una corrida sin fechas explícitas.
+
+    Con día de sincronización (el criterio del estudio: el 10 de noviembre se
+    carga octubre), se cargan **solo meses cerrados**: hasta el último día del
+    mes anterior. Desde el primer día del mes del último sync, que es el
+    primero que todavía no se cubrió entero; si se perdió algún mes, se
+    recupera en la misma corrida. El mes en curso no se toca nunca.
+
+    Sin día configurado: desde el último sync (con solape de un día) hasta hoy.
+    """
+    hoy = hoy or dt.date.today()
+    if cliente.dia_sincronizacion is not None:
+        inicio_mes = hoy.replace(day=1)
+        hasta = inicio_mes - dt.timedelta(days=1)
+        desde = hasta.replace(day=1)
+        if cliente.last_sync is not None:
+            desde = min(desde, cliente.last_sync.date().replace(day=1))
+        return desde, hasta
+
     if cliente.last_sync:
         desde = cliente.last_sync.date() - dt.timedelta(days=1)
     else:

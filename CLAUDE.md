@@ -190,6 +190,10 @@ IVA (133 de 133 con la misma forma) y con altas por API:
 - Liquidación B (AFIP 64) es **`tipo` 17** en Xubio, con letra B en
   `numeroDocumento` y el mismo renglón que una factura (verificado con una que
   cargó el importador de Portal IVA de Xubio).
+- **Xubio no acepta compras con el renglón en $0** ("Debe especificar el precio
+  para el producto") ni sin renglones ("Debe especificar al menos un item").
+  Quedan afuera los comprobantes de total $0 y las notas de crédito que son
+  enteras tributo, aunque estén en el libro presentado.
 - `DELETE /comprobanteCompraBean/{id}` borra la compra (verificado: deja de
   aparecer en el listado del día).
 - **El Libro IVA presentado es un subconjunto de Recibidos** (verificado,
@@ -249,6 +253,11 @@ cambió: el DAG llama a `main.py` por subprocess, igual que hacía el shell.
   fallido no dice si el comprobante quedó creado igual.
 - El calendario por cliente sigue en la base (`dia_sincronizacion`), no en el
   `schedule`. El DAG corre a diario y `clientes-hoy` decide las ramas.
+- **Criterio del estudio: se cargan meses cerrados.** Con día 10, el 10 de
+  noviembre se suben ventas y compras de octubre entero, y nada de noviembre
+  (`rango_por_defecto`). Si se perdió un mes, la corrida siguiente lo recupera
+  (arranca en el mes del último sync). Sin día configurado se sigue cargando
+  hasta hoy; todos los clientes activos tienen día 10.
 - `max_active_runs=1` reemplaza al `flock`; `max_active_tasks=1` evita dos
   navegadores de Playwright a la vez y dos escritores sobre SQLite.
 - `tests/test_dag_airflow.py` se saltea solo si se corre con el intérprete del
