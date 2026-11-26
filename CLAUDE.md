@@ -144,8 +144,8 @@ acá parece raro, es porque la realidad es rara.
 
 ### Xubio — compras
 
-Verificado contra las compras que carga el importador de Portal IVA de Xubio
-(133 de 133 con la misma forma) y con altas reales:
+Verificado contra compras reales importadas en Xubio desde el CSV de Portal
+IVA (133 de 133 con la misma forma) y con altas por API:
 
 - `comprobanteCompraBean`. Un cliente sin crédito fiscal (exento en IVA)
   va con **un renglón sin IVA** por
@@ -160,8 +160,10 @@ Verificado contra las compras que carga el importador de Portal IVA de Xubio
 - **La API ignora `puntoVenta` en el alta** de compras: queda `_____` se mande
   como texto, como número o no se mande. El número completo queda en
   `numeroDocumento`. La `provincia` sí se guarda (se usa la del proveedor).
-- El importador de Xubio **no carga todo lo de Recibidos**: de enero a julio
-  de un cliente cargó 133 de 237 (ninguna Factura A). Este programa sube todo.
+- **Portal IVA y Recibidos no coinciden** (a confirmar): de enero a julio de
+  un cliente, lo importado desde el CSV de Portal IVA eran 133 de los 237
+  comprobantes de Recibidos, con faltantes en todos los meses y ninguna
+  Factura A. Este programa sube todo lo de Recibidos.
 
 ---
 

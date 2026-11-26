@@ -282,7 +282,7 @@ def datos_cliente_xubio(cbte: Comprobante) -> dict:
 # --- Compras ---
 #
 # Esquema de ``comprobanteCompraBean`` verificado leyendo las compras reales que
-# carga el importador de Portal IVA de Xubio (133 de 133 con la misma forma):
+# se importaron en Xubio desde el CSV de Portal IVA (133 de 133 con la misma forma):
 #
 # * Un solo renglón por el total menos los tributos, con ``iva`` en 0 y contra
 #   un producto de compras fijo. Es como se cargan las compras de quien no

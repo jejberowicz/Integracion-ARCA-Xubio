@@ -1321,7 +1321,7 @@ def mapear_compras(cuit: str, producto_id: str | None, percepcion_id: str | None
     Solo hay un modo, el de los clientes sin crédito fiscal (exentos en IVA y
     monotributistas): cada compra va en un renglón
     sin IVA por el total menos los tributos, y los tributos como una
-    percepción. Es como las carga el importador de Portal IVA de Xubio. Los IDs
+    percepción. Es como quedan las importadas en Xubio desde el CSV de Portal IVA. Los IDs
     salen de 'analizar-xubio' o de compras ya cargadas.
     """
     from src.xubio.mapeo import CONFIG_COMPRAS, MODO_COMPRAS_SIN_IVA
