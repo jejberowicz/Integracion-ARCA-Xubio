@@ -84,6 +84,15 @@ COLUMNAS = {
     "total": ("imp_total",),
 }
 
+# En "Recibidos" la contraparte es el emisor. El CSV trae también las columnas
+# del receptor, que es el propio cliente: si se usara COLUMNAS tal cual, cada
+# compra quedaría a nombre de quien la recibió.
+COLUMNAS_RECIBIDOS = COLUMNAS | {
+    "doc_tipo": ("tipo_doc_emisor",),
+    "doc_nro": ("nro_doc_emisor",),
+    "receptor": ("denominacion_emisor",),
+}
+
 # El CSV trae el IVA discriminado en pares de columnas por alícuota:
 #   "IVA 21%"  ->  importe    |  "Imp. Neto Gravado IVA 21%"  ->  base
 # El porcentaje viene con coma decimal ("IVA 2,5%"), que el slug deja como
@@ -108,19 +117,20 @@ def _mapear_alicuotas(encabezados: list[str]) -> dict[Decimal, dict[str, int]]:
     return columnas
 
 
-def _mapear_encabezados(encabezados: list[str]) -> dict[str, int]:
+def _mapear_encabezados(encabezados: list[str], recibidos: bool = False) -> dict[str, int]:
     slugs = [_slug(h or "") for h in encabezados]
     mapa: dict[str, int] = {}
+    columnas = COLUMNAS_RECIBIDOS if recibidos else COLUMNAS
 
     # Primero todas las coincidencias exactas: si se mezclara con la búsqueda
     # por prefijo, "imp_neto_gravado" se quedaría con la columna del 0 %.
-    for campo, alias in COLUMNAS.items():
+    for campo, alias in columnas.items():
         for a in alias:
             if a in slugs:
                 mapa[campo] = slugs.index(a)
                 break
 
-    for campo, alias in COLUMNAS.items():
+    for campo, alias in columnas.items():
         if campo in mapa:
             continue
         for a in alias:
@@ -129,7 +139,11 @@ def _mapear_encabezados(encabezados: list[str]) -> dict[str, int]:
                 mapa[campo] = candidatos[0]
                 break
 
-    faltantes = {"fecha", "tipo_cbte", "pto_vta", "nro_desde", "total"} - mapa.keys()
+    obligatorias = {"fecha", "tipo_cbte", "pto_vta", "nro_desde", "total"}
+    if recibidos:
+        # Sin el CUIT del emisor no hay forma de saber a qué proveedor cargarla.
+        obligatorias.add("doc_nro")
+    faltantes = obligatorias - mapa.keys()
     if faltantes:
         raise ErrorMisComprobantes(
             f"El CSV no tiene las columnas esperadas: faltan {sorted(faltantes)}. "
@@ -291,6 +305,24 @@ class MisComprobantes(FuenteVentas):
         log.info("Leyendo comprobantes desde %s", csv_path)
         yield from self.importar_csv(csv_path, desde, hasta)
 
+    def obtener_compras(
+        self,
+        cliente: Cliente,
+        desde: dt.date,
+        hasta: dt.date,
+    ) -> Iterator[ComprobanteNormalizado]:
+        """Comprobantes recibidos (compras) del período, de la solapa Recibidos.
+
+        Devuelve el mismo :class:`ComprobanteNormalizado` que las ventas, con
+        ``doc_nro`` y ``receptor_nombre`` apuntando al **emisor**.
+        """
+        csv_path = self._csv_existente(cliente, desde, hasta, recibidos=True)
+        if csv_path is None:
+            self.validar_cliente(cliente)
+            csv_path = self.descargar_csv(cliente, desde, hasta, recibidos=True)
+        log.info("Leyendo compras desde %s", csv_path)
+        yield from self.importar_csv(csv_path, desde, hasta, recibidos=True)
+
     # --- Lectura del CSV (independiente de cómo se haya bajado) ---
 
     def importar_csv(
@@ -298,8 +330,13 @@ class MisComprobantes(FuenteVentas):
         ruta: Path | str,
         desde: dt.date | None = None,
         hasta: dt.date | None = None,
+        recibidos: bool = False,
     ) -> Iterator[ComprobanteNormalizado]:
-        """Parsea un CSV de Mis Comprobantes, bajado por el bot o a mano."""
+        """Parsea un CSV de Mis Comprobantes, bajado por el bot o a mano.
+
+        Con ``recibidos=True`` lee un CSV de la solapa Recibidos: la contraparte
+        (``doc_nro``, ``receptor_nombre``) es el emisor.
+        """
         ruta = Path(ruta)
         contenido = _leer_texto(ruta)
         lineas = contenido.splitlines()
@@ -310,7 +347,7 @@ class MisComprobantes(FuenteVentas):
         except StopIteration:
             raise ErrorMisComprobantes(f"El CSV está vacío: {ruta}") from None
 
-        mapa = _mapear_encabezados(encabezados)
+        mapa = _mapear_encabezados(encabezados, recibidos=recibidos)
         alicuotas = _mapear_alicuotas(encabezados)
 
         for numero_linea, fila in enumerate(lector, start=2):
@@ -392,12 +429,17 @@ class MisComprobantes(FuenteVentas):
         carpeta.mkdir(parents=True, exist_ok=True)
         return carpeta
 
-    def ruta_csv(self, cliente: Cliente, desde: dt.date, hasta: dt.date) -> Path:
-        return self._carpeta(cliente) / f"ventas_{desde:%Y%m%d}_{hasta:%Y%m%d}.csv"
+    def ruta_csv(
+        self, cliente: Cliente, desde: dt.date, hasta: dt.date, recibidos: bool = False
+    ) -> Path:
+        prefijo = "compras" if recibidos else "ventas"
+        return self._carpeta(cliente) / f"{prefijo}_{desde:%Y%m%d}_{hasta:%Y%m%d}.csv"
 
-    def _csv_existente(self, cliente: Cliente, desde: dt.date, hasta: dt.date) -> Path | None:
+    def _csv_existente(
+        self, cliente: Cliente, desde: dt.date, hasta: dt.date, recibidos: bool = False
+    ) -> Path | None:
         """Reusa un CSV ya bajado para ese período (permite el flujo manual)."""
-        esperado = self.ruta_csv(cliente, desde, hasta)
+        esperado = self.ruta_csv(cliente, desde, hasta, recibidos=recibidos)
         return esperado if esperado.exists() else None
 
     def descargar_csv(
@@ -407,8 +449,9 @@ class MisComprobantes(FuenteVentas):
         hasta: dt.date,
         headless: bool = True,
         explorar: bool = False,
+        recibidos: bool = False,
     ) -> Path:
-        """Baja el CSV de ventas del portal de ARCA con Playwright.
+        """Baja el CSV de ventas (o de compras, con ``recibidos``) del portal.
 
         La Clave Fiscal es siempre de una **persona física**: el CUIT de la
         empresa no sirve como usuario. Por eso ``clave_fiscal_usuario`` es el
@@ -438,7 +481,7 @@ class MisComprobantes(FuenteVentas):
                 "la empresa."
             )
 
-        destino = self.ruta_csv(cliente, desde, hasta)
+        destino = self.ruta_csv(cliente, desde, hasta, recibidos=recibidos)
         # El perfil es por usuario de login, no por cliente: la sesión sirve
         # para todas las empresas que esa persona representa.
         perfil = config.DOWNLOADS_PATH / ".perfiles" / str(usuario)
@@ -469,7 +512,10 @@ class MisComprobantes(FuenteVentas):
                         "Con eso se pueden ajustar los selectores de la descarga."
                     )
 
-                return self._exportar(servicio, cliente, desde, hasta, destino, diagnostico)
+                return self._exportar(
+                    servicio, cliente, desde, hasta, destino, diagnostico,
+                    recibidos=recibidos,
+                )
 
             except (ExploracionTerminada, ErrorMisComprobantes):
                 raise
@@ -612,11 +658,17 @@ class MisComprobantes(FuenteVentas):
 
     def _exportar(
         self, servicio, cliente: Cliente, desde: dt.date, hasta: dt.date,
-        destino: Path, diag: "Diagnostico",
+        destino: Path, diag: "Diagnostico", recibidos: bool = False,
     ) -> Path:
-        """Filtra los comprobantes emitidos del período y baja el CSV."""
-        log.info("Consultando emitidos del %s al %s", desde, hasta)
-        servicio.click("#btnEmitidos")
+        """Filtra los comprobantes del período y baja el CSV.
+
+        Emitidos y Recibidos comparten la pantalla de consulta: cambian el botón
+        de entrada y las columnas del CSV, no los selectores del filtro
+        (verificado contra el portal).
+        """
+        solapa = "recibidos" if recibidos else "emitidos"
+        log.info("Consultando %s del %s al %s", solapa, desde, hasta)
+        servicio.click("#btnRecibidos" if recibidos else "#btnEmitidos")
         servicio.wait_for_load_state("networkidle")
 
         # El rango va en un solo campo (daterangepicker), no en dos.

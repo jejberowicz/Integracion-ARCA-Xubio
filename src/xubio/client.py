@@ -14,7 +14,7 @@ import requests
 from requests.auth import HTTPBasicAuth
 
 from src import config
-from src.database.models import Cliente, Comprobante
+from src.database.models import Cliente, Comprobante, ComprobanteCompra
 from src.security import crypto
 from src.xubio import mapeo
 
@@ -25,6 +25,9 @@ log = logging.getLogger(__name__)
 RUTA_COMPROBANTE_VENTA = "/comprobanteVentaBean"
 RUTA_CLIENTES = "/clienteBean"
 RUTA_COMPROBANTE_COMPRA = "/comprobanteCompraBean"
+# Con mayúscula: "/proveedorBean" (como los demás recursos) devuelve 500.
+# Verificado contra la API.
+RUTA_PROVEEDORES = "/ProveedorBean"
 RUTA_PUNTOS_VENTA = "/puntoVentaBean"
 # Xubio no expone un recurso de productos: el catálogo se deduce de los
 # comprobantes ya cargados (ver XubioClient.productos_conocidos).
@@ -58,6 +61,9 @@ class XubioClient:
         self._token: str | None = None
         self._token_expira: dt.datetime | None = None
         self._por_cuit: dict[str, Any] | None = None
+        self._proveedores_por_cuit: dict[str, Any] | None = None
+        self._provincia_proveedor: dict[Any, Any] = {}
+        self._compras_por_dia: dict[dt.date, list[dict]] = {}
         self._puntos_venta: dict[int, Any] | None = None
         self._existentes: dict[str, Any] | None = None
         self._desde_cuando: str | None = None
@@ -418,6 +424,131 @@ class XubioClient:
         if xubio_id is None:
             raise ErrorXubio(f"Xubio no devolvió un ID para {cbte}: {respuesta}")
         return str(xubio_id)
+
+
+    # --- Compras ---
+
+    def _indice_proveedores(self) -> dict[str, Any]:
+        """Índice CUIT -> id de proveedor en Xubio.
+
+        Igual que con los clientes, el listado trae solo id y nombre, y los
+        filtros por CUIT se ignoran: hay que pedir el detalle de cada uno.
+        """
+        if self._proveedores_por_cuit is None:
+            from src.utils.helpers import normalizar_cuit
+
+            self._proveedores_por_cuit = {}
+            listado = self.get(RUTA_PROVEEDORES) or []
+            log.info("Indexando %s proveedores de Xubio por CUIT", len(listado))
+            for resumen in listado:
+                identificador = resumen.get("proveedorid") or _id_de(resumen)
+                if identificador is None:
+                    continue
+                detalle = self.get(f"{RUTA_PROVEEDORES}/{identificador}") or {}
+                cuit = normalizar_cuit(detalle.get("cuit") or detalle.get("CUIT"))
+                if cuit:
+                    self._proveedores_por_cuit[cuit] = identificador
+                provincia = _id_de(detalle.get("provincia"))
+                if provincia is not None:
+                    self._provincia_proveedor[identificador] = provincia
+        return self._proveedores_por_cuit
+
+    def buscar_proveedor_por_cuit(self, cuit: str | None) -> Any | None:
+        from src.utils.helpers import normalizar_cuit
+
+        normalizado = normalizar_cuit(cuit)
+        if not normalizado:
+            return None
+        return self._indice_proveedores().get(normalizado)
+
+    def asegurar_proveedor(self, compra: ComprobanteCompra) -> Any:
+        """Devuelve el ID del emisor como proveedor en Xubio, creándolo si falta."""
+        from src.utils.helpers import normalizar_cuit
+
+        existente = self.buscar_proveedor_por_cuit(compra.emisor_cuit)
+        if existente is not None:
+            return existente
+
+        datos = mapeo.datos_proveedor_xubio(compra)
+        log.info("Creando proveedor en Xubio: %s (%s)", datos["nombre"], compra.emisor_cuit)
+        creado = self.post(RUTA_PROVEEDORES, datos)
+        nuevo_id = (creado or {}).get("proveedorid") if isinstance(creado, dict) else None
+        nuevo_id = nuevo_id or _id_de(creado)
+        if nuevo_id is None:
+            raise ErrorXubio(f"Xubio no devolvió el id del proveedor creado: {creado}")
+        self._indice_proveedores()[normalizar_cuit(compra.emisor_cuit)] = nuevo_id
+        return nuevo_id
+
+    def _compras_del_dia(self, fecha: dt.date) -> list[dict]:
+        """Compras cargadas en Xubio con esa fecha (cacheado por corrida).
+
+        La API acepta ``fechaDesde``/``fechaHasta`` (los dos o ninguno) y
+        devuelve una tanda acotada, así que se consulta día por día: un día
+        nunca se acerca al tope y el control es exacto.
+        """
+        if fecha not in self._compras_por_dia:
+            iso = fecha.isoformat()
+            self._compras_por_dia[fecha] = (
+                self.get(RUTA_COMPROBANTE_COMPRA, {"fechaDesde": iso, "fechaHasta": iso})
+                or []
+            )
+        return self._compras_por_dia[fecha]
+
+    def existente_compra(self, compra: ComprobanteCompra) -> tuple[str, Any]:
+        """Dice si la compra ya está en Xubio: ('existe', id), ('no_existe', None)
+        o ('sin_certeza', None).
+
+        El número solo no alcanza: dos proveedores pueden usar el mismo. Se
+        considera la misma compra si coincide el número y además el proveedor o
+        el total. Ante la duda se prefiere "existe": duplicar en la contabilidad
+        es peor que dejar una compra sin cargar.
+        """
+        del_dia = self._compras_del_dia(compra.fecha)
+        numero = mapeo.numero_formateado(compra)
+        proveedor = self.buscar_proveedor_por_cuit(compra.emisor_cuit)
+        total = round(float(compra.imp_total), 2)
+
+        for vista in del_dia:
+            if (vista.get("numeroDocumento") or "").strip() != numero:
+                continue
+            mismo_proveedor = proveedor is not None and _id_de(vista.get("proveedor")) == proveedor
+            mismo_total = round(abs(float(vista.get("importetotal") or 0)), 2) == total
+            if mismo_proveedor or mismo_total:
+                return "existe", _id_de(vista)
+
+        if len(del_dia) >= TOPE_LISTADO:
+            return "sin_certeza", None
+        return "no_existe", None
+
+    def subir_compra(self, compra: ComprobanteCompra) -> str:
+        """Sube una compra y devuelve su ID en Xubio."""
+        conf = (self.cliente.config_xubio or {}).get(mapeo.CONFIG_COMPRAS) or {}
+        if conf.get("modo", mapeo.MODO_COMPRAS_SIN_IVA) != mapeo.MODO_COMPRAS_SIN_IVA:
+            raise ErrorXubio(
+                f"{self.cliente.cuit}: el modo de compras {conf.get('modo')!r} no está "
+                "implementado. Solo se cargan compras sin IVA discriminado "
+                "(monotributistas)."
+            )
+
+        proveedor_id = self.asegurar_proveedor(compra)
+        payload = mapeo.armar_payload_compra(
+            compra,
+            proveedor_id=proveedor_id,
+            producto_id=conf.get("producto_id"),
+            percepcion_id=conf.get("percepcion_id"),
+            # Un proveedor recién creado no tiene provincia: va sin ella.
+            provincia_id=self._provincia_proveedor.get(proveedor_id),
+        )
+        log.debug("POST %s payload=%s", RUTA_COMPROBANTE_COMPRA, payload)
+        respuesta = self.post(RUTA_COMPROBANTE_COMPRA, payload)
+        xubio_id = _id_de(respuesta)
+        if xubio_id is None:
+            raise ErrorXubio(f"Xubio no devolvió un ID para {compra}: {respuesta}")
+        return str(xubio_id)
+
+
+#: Cantidad de resultados a partir de la cual un listado puede venir recortado.
+TOPE_LISTADO = 100
 
 
 def _motivo_funcional(respuesta: requests.Response) -> str | None:

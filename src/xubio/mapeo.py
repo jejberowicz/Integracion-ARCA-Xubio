@@ -277,3 +277,105 @@ def datos_cliente_xubio(cbte: Comprobante) -> dict:
         "CUIT": formatear_cuit(cbte.doc_nro),
         "identificacionTributaria": {"ID": IDENTIFICACION_CUIT},
     }
+
+
+# --- Compras ---
+#
+# Esquema de ``comprobanteCompraBean`` verificado leyendo las compras reales que
+# carga el importador de Portal IVA de Xubio (133 de 133 con la misma forma):
+#
+# * Un solo renglón por el total menos los tributos, con ``iva`` en 0 y contra
+#   un producto de compras fijo. Es como se cargan las compras de un
+#   monotributista, que no computa crédito fiscal: el IVA de la factura es
+#   costo. Las compras con IVA discriminado (responsables inscriptos) todavía
+#   no están verificadas: ese modo no está implementado y se rechaza en vez de
+#   adivinar.
+# * "Otros Tributos" del CSV va en ``transaccionPercepcionItems``; la suma de
+#   las percepciones coincide con esa columna, y ``importeImpuestos`` también.
+# * ``puntoVenta`` no se manda: la API lo ignora en el alta y lo guarda en
+#   blanco ("_____") se mande como texto, como número o no se mande. Las
+#   compras del importador lo tienen porque entran por otro camino. El número
+#   completo queda igual en ``numeroDocumento``.
+# * ``provincia`` es la del proveedor, como en las del importador. Mandada
+#   como {"ID": n}, Xubio la guarda.
+# * ``fecha``, ``fechaComprobante``, ``fechaFiscal`` y ``fechaVto`` son la
+#   fecha de emisión. Los importes van positivos también en notas de crédito.
+
+#: Clave de ``config_xubio`` con la configuración de compras del cliente:
+#: {"modo": "sin_iva", "producto_id": ..., "percepcion_id": ...}
+CONFIG_COMPRAS = "compras"
+#: Único modo implementado: todo al costo, sin crédito fiscal.
+MODO_COMPRAS_SIN_IVA = "sin_iva"
+
+
+def datos_proveedor_xubio(compra) -> dict:
+    """Datos para dar de alta al emisor como proveedor en Xubio.
+
+    El detalle de un proveedor de la API trae el CUIT en ``cuit`` (minúscula),
+    no en ``CUIT`` como los clientes.
+    """
+    nombre = (compra.emisor_nombre or f"CUIT {compra.emisor_cuit}")[:LARGO_NOMBRE_CLIENTE]
+    return {
+        "nombre": nombre,
+        "razonSocial": nombre,
+        "cuit": formatear_cuit(compra.emisor_cuit),
+        "identificacionTributaria": {"ID": IDENTIFICACION_CUIT},
+    }
+
+
+def armar_payload_compra(
+    compra, proveedor_id, producto_id, percepcion_id=None, provincia_id=None
+) -> dict:
+    """Construye el cuerpo del ``comprobanteCompraBean`` (compra sin IVA)."""
+    if producto_id is None:
+        raise ErrorMapeo(
+            "Falta configurar las compras del cliente: no hay producto de compras "
+            "(main.py mapear-compras --cuit ... --producto-id ...)."
+        )
+
+    total = Decimal(str(compra.imp_total))
+    tributos = Decimal(str(compra.imp_trib or 0))
+    neto = total - tributos
+    if neto < 0:
+        raise ErrorMapeo(
+            f"Los tributos ({tributos}) superan el total ({total}) de "
+            f"{numero_formateado(compra)}: el CSV vino inconsistente."
+        )
+    if tributos and percepcion_id is None:
+        raise ErrorMapeo(
+            f"{numero_formateado(compra)} tiene otros tributos y falta configurar "
+            "las compras del cliente: no hay percepción "
+            "(main.py mapear-compras --cuit ... --percepcion-id ...)."
+        )
+
+    fecha = compra.fecha.isoformat()
+    numero = numero_formateado(compra)
+    descripcion = f"{TIPOS_COMPROBANTE.get(compra.tipo_cbte, 'Comprobante')} {numero}"
+
+    payload = {
+        "tipo": tipo_xubio(compra.tipo_cbte),
+        "numeroDocumento": numero,
+        "proveedor": {"ID": _id_numerico(proveedor_id)},
+        "fecha": fecha,
+        "fechaComprobante": fecha,
+        "fechaFiscal": fecha,
+        "fechaVto": fecha,
+        "moneda": {"ID": moneda_xubio(compra.moneda)},
+        "cotizacion": _cotizacion(compra.cotizacion),
+        "importeGravado": float(neto),
+        "importeImpuestos": float(tributos),
+        "importetotal": float(total),
+        "condicionDePago": CONDICION_DE_PAGO_CONTADO,
+        "transaccionProductoItems": [_linea(producto_id, descripcion, neto, Decimal("0"))],
+        "transaccionPercepcionItems": [],
+    }
+    if provincia_id is not None:
+        payload["provincia"] = {"ID": _id_numerico(provincia_id)}
+    if tributos:
+        payload["transaccionPercepcionItems"].append(
+            {
+                "percepcionImpuesto": {"ID": _id_numerico(percepcion_id)},
+                "importe": float(tributos),
+            }
+        )
+    return payload

@@ -51,7 +51,8 @@ class FuenteCompras:
 
     #: Las carga Xubio con su módulo de Portal IVA. Nosotros no hacemos nada.
     PORTAL_IVA_XUBIO = "portal_iva_xubio"
-    #: Las bajamos nosotros del portal de ARCA (solapa "Recibidos").
+    #: Las bajamos nosotros del portal de ARCA (solapa "Recibidos") y las
+    #: subimos a Xubio. Ver src/sync.py (compras).
     MIS_COMPROBANTES = "mis_comprobantes"
     #: Nadie las carga automáticamente todavía.
     NINGUNA = "ninguna"
@@ -242,6 +243,84 @@ class Comprobante(Base):
         return f"<Comprobante {self.tipo_cbte}-{self.pto_vta:05d}-{self.nro:08d}>"
 
 
+class ComprobanteCompra(Base):
+    """Comprobante recibido por el cliente (una compra), bajado de ARCA.
+
+    Va en una tabla aparte de las ventas porque la identidad es otra: el mismo
+    tipo, punto de venta y número pueden venir de dos proveedores distintos, así
+    que el CUIT del emisor es parte de la clave.
+    """
+
+    __tablename__ = "comprobantes_compra"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cliente_id: Mapped[int] = mapped_column(
+        ForeignKey("clientes_afip.id", ondelete="CASCADE"), nullable=False
+    )
+
+    # Identidad (clave natural)
+    emisor_cuit: Mapped[str] = mapped_column(String(20), nullable=False)
+    tipo_cbte: Mapped[int] = mapped_column(Integer, nullable=False)
+    pto_vta: Mapped[int] = mapped_column(Integer, nullable=False)
+    nro: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    fecha: Mapped[dt.date] = mapped_column(nullable=False)
+
+    emisor_doc_tipo: Mapped[int | None] = mapped_column(Integer)
+    emisor_nombre: Mapped[str | None] = mapped_column(String(200))
+
+    # Importes (siempre positivos; el signo lo define el tipo de comprobante)
+    imp_total: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
+    imp_neto: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
+    imp_iva: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
+    imp_op_ex: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
+    imp_tot_conc: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
+    #: "Otros Tributos" del CSV: percepciones e impuestos internos, sin desglose.
+    imp_trib: Mapped[Decimal] = mapped_column(Numeric(18, 2), nullable=False, default=0)
+
+    moneda: Mapped[str] = mapped_column(String(3), nullable=False, default="PES")
+    cotizacion: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False, default=1)
+    cae: Mapped[str | None] = mapped_column(String(20))
+    alicuotas_iva: Mapped[list | None] = mapped_column(JSONType)
+
+    fuente: Mapped[str] = mapped_column(String(30), nullable=False)
+    raw: Mapped[dict | None] = mapped_column(JSONType)
+
+    # Estado frente a Xubio
+    estado_sync: Mapped[str] = mapped_column(
+        String(20), nullable=False, default=EstadoSync.PENDIENTE
+    )
+    xubio_id: Mapped[str | None] = mapped_column(String(100))
+    intentos_sync: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    error_sync: Mapped[str | None] = mapped_column(Text)
+    fecha_sync: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True))
+
+    creado_en: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    actualizado_en: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    cliente: Mapped[Cliente] = relationship()
+
+    __table_args__ = (
+        UniqueConstraint(
+            "cliente_id", "emisor_cuit", "tipo_cbte", "pto_vta", "nro",
+            name="uq_compra_natural",
+        ),
+        CheckConstraint(f"estado_sync IN {EstadoSync.TODOS}", name="ck_compra_estado_sync"),
+        Index("ix_compra_pendientes", "cliente_id", "estado_sync"),
+        Index("ix_compra_fecha", "cliente_id", "fecha"),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"<Compra {self.tipo_cbte}-{self.pto_vta:05d}-{self.nro:08d} "
+            f"de {self.emisor_cuit}>"
+        )
+
+
 class TicketAcceso(Base):
     """Ticket de Acceso (TA) de WSAA cacheado.
 
@@ -293,6 +372,11 @@ class LogSync(Base):
     nuevos: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     subidos: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     fallidos: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    # Solo para clientes cuyas compras carga este programa; vacío en el resto.
+    compras_nuevas: Mapped[int | None] = mapped_column(Integer)
+    compras_subidas: Mapped[int | None] = mapped_column(Integer)
+    compras_fallidas: Mapped[int | None] = mapped_column(Integer)
 
     ok: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     detalle: Mapped[str | None] = mapped_column(Text)

@@ -483,6 +483,11 @@ def listar_clientes() -> None:
 @click.option("--solo-descargar", is_flag=True, help="Baja de ARCA sin subir a Xubio.")
 @click.option("--solo-subir", is_flag=True, help="Sube lo pendiente sin bajar de ARCA.")
 @click.option(
+    "--solo-compras",
+    is_flag=True,
+    help="Solo compras (clientes con fuente de compras 'mis_comprobantes').",
+)
+@click.option(
     "--igualmente",
     is_flag=True,
     help="Sincronizar aunque hoy no le toque según su día del mes.",
@@ -493,9 +498,14 @@ def sync(
     hasta: dt.datetime | None,
     solo_descargar: bool,
     solo_subir: bool,
+    solo_compras: bool,
     igualmente: bool,
 ) -> None:
-    """Corre la sincronización ARCA -> Xubio."""
+    """Corre la sincronización ARCA -> Xubio.
+
+    Las compras se incluyen solas para los clientes que tienen
+    'fuente_compras = mis_comprobantes'; al resto no se les tocan.
+    """
     if solo_descargar and solo_subir:
         raise click.ClickException("--solo-descargar y --solo-subir son excluyentes.")
 
@@ -520,6 +530,23 @@ def sync(
                 click.echo("Hoy no le toca a ningún cliente.")
                 return
 
+        if solo_compras:
+            from src.sync import maneja_compras
+
+            sin_compras = [c for c in objetivo if not maneja_compras(c)]
+            objetivo = [c for c in objetivo if maneja_compras(c)]
+            for c in sin_compras:
+                click.echo(
+                    f"  (se saltea {c.razon_social[:34]}: sus compras son "
+                    f"'{c.fuente_compras}', no las carga este programa)"
+                )
+            if not objetivo:
+                raise click.ClickException(
+                    "Ningún cliente tiene las compras a cargo de este programa. "
+                    "Se configura con: main.py cambiar-fuente-compras --cuit ... "
+                    "--fuente mis_comprobantes"
+                )
+
         for cliente in objetivo:
             d, h = rango_por_defecto(cliente)
             resultados.append(
@@ -530,6 +557,7 @@ def sync(
                     hasta=hasta.date() if hasta else h,
                     solo_descargar=solo_descargar,
                     solo_subir=solo_subir,
+                    solo_compras=solo_compras,
                 )
             )
 
@@ -626,12 +654,14 @@ def clientes_hoy(como_json: bool, igualmente: bool) -> None:
     is_flag=True,
     help="No descarga: entra al portal y guarda capturas y HTML de cada paso.",
 )
+@click.option("--recibidos", is_flag=True, help="Compras (solapa Recibidos) en vez de ventas.")
 def scrapear(
     cuit: str,
     desde: dt.datetime | None,
     hasta: dt.datetime | None,
     headed: bool,
     explorar: bool,
+    recibidos: bool,
 ) -> None:
     """Baja el CSV de Mis Comprobantes del portal de ARCA.
 
@@ -658,7 +688,8 @@ def scrapear(
         )
         try:
             ruta = fuente.descargar_csv(
-                cliente, desde_f, hasta_f, headless=not headed, explorar=explorar
+                cliente, desde_f, hasta_f, headless=not headed, explorar=explorar,
+                recibidos=recibidos,
             )
         except ExploracionTerminada as fin:
             click.echo(f"\n{fin}")
@@ -667,27 +698,34 @@ def scrapear(
             raise click.ClickException(str(exc)) from exc
 
     click.echo(f"\nCSV en {ruta}")
-    click.echo(f"Importalo con: main.py importar-csv --cuit {normalizar_cuit(cuit)} {ruta}")
+    extra = " --compras" if recibidos else ""
+    click.echo(
+        f"Importalo con: main.py importar-csv --cuit {normalizar_cuit(cuit)}{extra} {ruta}"
+    )
 
 
 @cli.command("importar-csv")
 @click.option("--cuit", required=True)
+@click.option("--compras", is_flag=True, help="Es un CSV de Recibidos (compras).")
 @click.argument("archivo", type=click.Path(exists=True, dir_okay=False))
-def importar_csv(cuit: str, archivo: str) -> None:
+def importar_csv(cuit: str, compras: bool, archivo: str) -> None:
     """Importa un CSV de Mis Comprobantes bajado a mano."""
     from src.afip.mis_comprobantes import MisComprobantes
-    from src.sync import Resultado, _persistir
+    from src.sync import Resultado, _persistir, _persistir_compra
 
     with get_session() as session:
         cliente = _buscar_cliente(session, cuit)
         if cliente is None:
             raise click.ClickException(f"No existe el cliente {cuit}")
 
-        resultado = Resultado(cuit=cuit, fuente="mis_comprobantes")
-        for cbte in MisComprobantes().importar_csv(archivo):
-            resultado.descargados += 1
-            if _persistir(session, cliente, cbte):
-                resultado.nuevos += 1
+        resultado = Resultado(cuit=cuit, fuente="mis_comprobantes", con_compras=compras)
+        for cbte in MisComprobantes().importar_csv(archivo, recibidos=compras):
+            if compras:
+                resultado.compras_descargadas += 1
+                resultado.compras_nuevas += _persistir_compra(session, cliente, cbte)
+            else:
+                resultado.descargados += 1
+                resultado.nuevos += _persistir(session, cliente, cbte)
 
     click.echo(resultado.resumen())
 
@@ -1267,6 +1305,53 @@ def mapear_producto(cuit: str, alicuota: str, producto_id: str) -> None:
     click.echo(f"Mapeo actual: {mapa}")
 
 
+@cli.command("mapear-compras")
+@click.option("--cuit", required=True)
+@click.option(
+    "--producto-id",
+    help="Producto de Xubio para el renglón de la compra.",
+)
+@click.option(
+    "--percepcion-id",
+    help="Percepción de Xubio donde va 'Otros Tributos' (el CSV no los desglosa).",
+)
+def mapear_compras(cuit: str, producto_id: str | None, percepcion_id: str | None) -> None:
+    """Configura cómo se cargan las compras de un cliente en Xubio.
+
+    Solo hay un modo, el de los monotributistas: cada compra va en un renglón
+    sin IVA por el total menos los tributos, y los tributos como una
+    percepción. Es como las carga el importador de Portal IVA de Xubio. Los IDs
+    salen de 'analizar-xubio' o de compras ya cargadas.
+    """
+    from src.xubio.mapeo import CONFIG_COMPRAS, MODO_COMPRAS_SIN_IVA
+
+    if not (producto_id or percepcion_id):
+        raise click.ClickException("Indicá --producto-id, --percepcion-id o los dos.")
+
+    with get_session() as session:
+        cliente = _buscar_cliente(session, cuit)
+        if cliente is None:
+            raise click.ClickException(f"No existe el cliente {cuit}")
+
+        conf = dict(cliente.config_xubio or {})
+        compras = dict(conf.get(CONFIG_COMPRAS) or {})
+        compras["modo"] = MODO_COMPRAS_SIN_IVA
+        if producto_id:
+            compras["producto_id"] = producto_id
+        if percepcion_id:
+            compras["percepcion_id"] = percepcion_id
+        conf[CONFIG_COMPRAS] = compras
+        cliente.config_xubio = conf  # reasignar: SQLAlchemy no ve cambios dentro del JSON
+
+    click.echo(f"{cliente.razon_social}: compras -> {compras}")
+    if cliente.fuente_compras != "mis_comprobantes":
+        click.echo(
+            f"  Ojo: sus compras figuran como '{cliente.fuente_compras}'. Para que este "
+            f"programa las cargue: main.py cambiar-fuente-compras --cuit "
+            f"{cliente.cuit} --fuente mis_comprobantes"
+        )
+
+
 @cli.command("ver-config")
 @click.option("--cuit", required=True)
 def ver_config(cuit: str) -> None:
@@ -1295,8 +1380,12 @@ def ver_config(cuit: str) -> None:
 
 @cli.command("pendientes")
 @click.option("--cuit")
-def ver_pendientes(cuit: str | None) -> None:
+@click.option("--compras", is_flag=True, help="Compras en vez de ventas.")
+def ver_pendientes(cuit: str | None, compras: bool) -> None:
     """Lista los comprobantes que todavía no entraron en Xubio."""
+    if compras:
+        _compras_pendientes(cuit)
+        return
     with get_session() as session:
         consulta = session.query(Comprobante).filter(
             Comprobante.estado_sync.in_((EstadoSync.PENDIENTE, EstadoSync.ERROR))
@@ -1313,6 +1402,29 @@ def ver_pendientes(cuit: str | None) -> None:
             click.echo(
                 f"{c.fecha}  {c.tipo_cbte:>3}-{c.pto_vta:05d}-{c.nro:08d}  "
                 f"{c.imp_total:>12}  {c.estado_sync}{marca}"
+            )
+            if c.error_sync:
+                click.echo(f"     -> {c.error_sync[:180]}")
+
+
+def _compras_pendientes(cuit: str | None) -> None:
+    from src.database.models import ComprobanteCompra
+
+    with get_session() as session:
+        consulta = session.query(ComprobanteCompra).filter(
+            ComprobanteCompra.estado_sync.in_((EstadoSync.PENDIENTE, EstadoSync.ERROR))
+        )
+        if cuit:
+            consulta = consulta.join(Cliente).filter(Cliente.cuit == normalizar_cuit(cuit))
+
+        filas = consulta.order_by(ComprobanteCompra.fecha).limit(200).all()
+        if not filas:
+            click.echo("No hay compras pendientes.")
+            return
+        for c in filas:
+            click.echo(
+                f"{c.fecha}  {c.tipo_cbte:>3}-{c.pto_vta:05d}-{c.nro:08d}  "
+                f"{c.emisor_cuit:<11}  {c.imp_total:>12}  {c.estado_sync}"
             )
             if c.error_sync:
                 click.echo(f"     -> {c.error_sync[:180]}")
