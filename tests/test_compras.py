@@ -199,6 +199,15 @@ def test_nota_de_credito_va_con_tipo_3_e_importes_positivos():
     assert p["importetotal"] == 500.0
 
 
+def test_liquidacion_b_va_con_tipo_17_y_letra_b():
+    # Como la carga el importador de Portal IVA de Xubio.
+    p = mapeo.armar_payload_compra(
+        compra(tipo=64, total="6400.00", trib="0", pto_vta=1009, nro=20810), 55, "111", None
+    )
+    assert p["tipo"] == 17
+    assert p["numeroDocumento"] == "B-01009-00020810"
+
+
 def test_tributos_sin_percepcion_configurada_no_se_sube():
     with pytest.raises(mapeo.ErrorMapeo, match="falta configurar las compras"):
         mapeo.armar_payload_compra(compra(), 55, "111", None)

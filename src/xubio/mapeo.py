@@ -22,6 +22,9 @@ from src.database.models import Comprobante
 # como prefijo de numeroDocumento ("C-00002-00001201"). Verificado contra datos
 # reales de la API: 1 = Factura, 3 = Nota de Crédito.
 FACTURA, NOTA_DEBITO, NOTA_CREDITO = 1, 2, 3
+# Liquidación: verificado leyendo una que cargó el importador de Portal IVA de
+# Xubio (tipo 17, letra B en numeroDocumento, mismo renglón que una factura).
+LIQUIDACION = 17
 
 TIPO_XUBIO = {
     1: FACTURA, 2: NOTA_DEBITO, 3: NOTA_CREDITO,          # A
@@ -29,6 +32,7 @@ TIPO_XUBIO = {
     11: FACTURA, 12: NOTA_DEBITO, 13: NOTA_CREDITO,       # C
     19: FACTURA, 20: NOTA_DEBITO, 21: NOTA_CREDITO,       # E (exportación)
     51: FACTURA, 52: NOTA_DEBITO, 53: NOTA_CREDITO,       # M
+    64: LIQUIDACION,                                      # Liquidación B
     # Tiques de controlador fiscal: contablemente son la factura de su letra.
     81: FACTURA, 82: FACTURA, 83: FACTURA,
     109: FACTURA, 111: FACTURA, 118: FACTURA,

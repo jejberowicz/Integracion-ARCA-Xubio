@@ -29,6 +29,9 @@ TIPOS_COMPROBANTE: dict[int, str] = {
     52: "Nota de Débito M",
     53: "Nota de Crédito M",
     54: "Recibo M",
+    # Aparece como compra (comprobante recibido), p. ej. liquidaciones de
+    # servicios. Verificado contra el Libro IVA presentado y contra Xubio.
+    64: "Liquidación B",
     81: "Tique Factura A",
     82: "Tique Factura B",
     83: "Tique",
