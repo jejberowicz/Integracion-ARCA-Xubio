@@ -40,8 +40,19 @@ también las duplicaría. Eso se registra en `clientes_afip.fuente_compras`
 (`portal_iva_xubio` | `mis_comprobantes` | `ninguna`). `analizar-xubio` informa cuántas
 compras hay y hasta cuándo llegan, pero **no deduce el origen**: unas compras
 cargadas ayer pueden venir del módulo de Xubio o de alguien cargándolas a mano,
-y el registro no lo distingue. La decisión la toma quien conoce al cliente. La descarga de compras desde ARCA (solapa "Recibidos" del portal,
-`#btnRecibidos`) todavía **no está implementada**.
+y el registro no lo distingue. La decisión la toma quien conoce al cliente.
+
+Con `fuente_compras = mis_comprobantes`, `sync` baja también la solapa
+"Recibidos" (`#btnRecibidos`, misma pantalla y selectores que Emitidos), las
+guarda en `comprobantes_compra` y las sube a Xubio. Solo está implementado el
+modo **sin IVA** (monotributistas): se configura con `mapear-compras`.
+
+> **PENDIENTE IMPORTANTE — Otros Tributos de las compras.** El CSV de ARCA trae
+> "Otros Tributos" como un único total, sin decir qué impuesto es. Hoy van todos
+> a la percepción configurada ("Otras Percepciones", −130). Hay que cruzarlos
+> con **Mis Retenciones** de ARCA para cargar como **percepción de IVA** las que
+> correspondan y dejar el resto en otros tributos. Las compras a revisar son las
+> de `comprobantes_compra` con `imp_trib > 0` y `xubio_id` cargado.
 
 Base: SQLite por defecto (`DATABASE_URL` en el `.env`). El modelo también
 soporta Postgres (hay un `docker-compose.yml`), pero hoy se usa SQLite.
@@ -127,6 +138,28 @@ acá parece raro, es porque la realidad es rara.
     cotización para moneda principal no puede ser distinta de 1".
 - En Xubio la tasa de IVA es atributo del **producto**, así que hace falta un
   producto por alícuota (`config_xubio.producto_por_alicuota`).
+- La API acepta `fechaDesde`/`fechaHasta` en los listados de comprobantes (los
+  dos o ninguno: si falta uno da 406). Sin filtro devuelve una tanda recortada.
+
+### Xubio — compras
+
+Verificado contra las compras que carga el importador de Portal IVA de Xubio
+(133 de 133 con la misma forma) y con altas reales:
+
+- `comprobanteCompraBean`. Un monotributista va con **un renglón sin IVA** por
+  el total menos los tributos, contra un producto de compras fijo; los
+  tributos van en `transaccionPercepcionItems`.
+- Proveedores en **`/ProveedorBean`, con mayúscula**: `/proveedorBean` da 500.
+  Como con los clientes, el listado no trae CUIT y el filtro se ignora; el CUIT
+  está en el detalle, en `cuit` (minúscula).
+- Alta de proveedor: **`categoriaFiscal` es obligatoria** ("Debe indicar la
+  categoría fiscal"). IDs: 1 inscripto, 3 consumidor final, 4 monotributista,
+  5 exento.
+- **La API ignora `puntoVenta` en el alta** de compras: queda `_____` se mande
+  como texto, como número o no se mande. El número completo queda en
+  `numeroDocumento`. La `provincia` sí se guarda (se usa la del proveedor).
+- El importador de Xubio **no carga todo lo de Recibidos**: de enero a julio
+  de un cliente cargó 133 de 237 (ninguna Factura A). Este programa sube todo.
 
 ---
 
@@ -139,8 +172,10 @@ acá parece raro, es porque la realidad es rara.
 | Parseo del CSV con alícuotas reales | Funciona |
 | Alta de comprobante en Xubio | **Verificado con uno real** (`transaccionid 9000001`) |
 | Protección contra duplicados en Xubio | Funciona (17 detectados como ya cargados) |
+| Compras por `mis_comprobantes` (Recibidos → Xubio) | Funciona, modo sin IVA. Tributos sin desglosar (ver pendiente) |
+| Compras con IVA discriminado (inscriptos) | No implementado |
 | DAG de Airflow (`arca_xubio_sincronizacion`) | Parsea y corre; falta dejarlo como servicio |
-| 154 tests | Pasan, sin tocar la red (6 del DAG, solo con Airflow instalado) |
+| 175 tests | Pasan, sin tocar la red (6 del DAG, solo con Airflow instalado) |
 
 ### Clientes
 
@@ -216,6 +251,8 @@ python main.py credencial-fiscal --cuit A --cuit B --usuario 20XXXXXXXXX
 python main.py cambiar-fuente --cuit A --fuente mis_comprobantes
 python main.py mapear-producto --cuit A --alicuota 21 --producto-id N
 python main.py mapear-punto-venta --cuit A --pto-vta 1
+python main.py cambiar-fuente-compras --cuit A --fuente mis_comprobantes
+python main.py mapear-compras --cuit A --producto-id N --percepcion-id M
 python main.py activar --cuit A [--solo]
 
 # Diagnóstico (todo de solo lectura)
@@ -227,11 +264,11 @@ python main.py representados --usuario 20XXXXXXXXX
 python main.py scrapear --cuit A --explorar     # vuelca el DOM del portal
 
 # Operación
-python main.py sync [--cuit A] [--solo-descargar|--solo-subir]
-python main.py pendientes [--cuit A]
+python main.py sync [--cuit A] [--solo-descargar|--solo-subir] [--solo-compras]
+python main.py pendientes [--cuit A] [--compras]
 python main.py clientes-hoy [--json]            # a quién le toca hoy (lo usa el DAG)
-python main.py scrapear --cuit A --desde 2026-07-01 --hasta 2026-07-31
-python main.py importar-csv --cuit A archivo.csv
+python main.py scrapear --cuit A --desde 2026-07-01 --hasta 2026-07-31 [--recibidos]
+python main.py importar-csv --cuit A [--compras] archivo.csv
 ```
 
 ---
