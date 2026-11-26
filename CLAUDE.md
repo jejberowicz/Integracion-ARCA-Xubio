@@ -48,6 +48,14 @@ guarda en `comprobantes_compra` y las sube a Xubio. Solo está implementado el
 modo **sin IVA** (clientes sin crédito fiscal: exentos en IVA y
 monotributistas): se configura con `mapear-compras`.
 
+> **Lo presentado en Portal IVA es sagrado.** El Libro IVA presentado es lo que
+> va a la DDJJ y después a los asientos: las compras en Xubio tienen que ser
+> **exactamente** las de ese libro. Recibidos trae de más (julio 2026 de un
+> cliente: 40 recibidas, 24 en el libro). Por eso subir todo Recibidos está
+> mal, y la fuente de compras tiene que pasar a ser el libro presentado.
+> **Pendiente:** implementarlo. Mientras tanto, nadie tiene
+> `fuente_compras = mis_comprobantes`.
+
 > **PENDIENTE IMPORTANTE — Otros Tributos de las compras.** El CSV de ARCA trae
 > "Otros Tributos" como un único total, sin decir qué impuesto es. Hoy van todos
 > a la percepción configurada ("Otras Percepciones", −130). Hay que cruzarlos
@@ -109,6 +117,25 @@ acá parece raro, es porque la realidad es rara.
   `Imp. Neto Gravado IVA 0%`, y `Total IVA` con `IVA 21%`. **La coincidencia
   exacta va primero.**
 
+### Portal IVA (Libro IVA presentado)
+
+- Se llega igual que a Mis Comprobantes: buscador del portal → "Portal IVA"
+  (abre pestaña nueva en `siapweb.cloud.afip.gob.ar/iva/#/init`).
+- **No tocar "Nueva declaración jurada"** (crea borradores) **ni RECTIFICAR**.
+  Lo de solo lectura: "Declaraciones juradas presentadas" → CONSULTAR →
+  "Libro IVA" → CONSULTAR. Lista una fila por período (formulario F2084, la
+  de sujetos exentos) con tres botones: acuse, **Ver** y Rectificar.
+- "Ver" abre `liva.afip.gob.ar/liva/jsp/vistaPrevia.do`, que tiene un botón
+  PRESENTACIÓN (no tocar). Las compras están en `verCompras.do?t=21`; el
+  enlace está en un menú plegado, así que se navega a la URL.
+- El listado es un DataTable paginado: se leen todas las filas con
+  `jQuery(tabla).DataTable().rows().data()`. Columnas útiles: 0 fecha
+  (dd/mm/aaaa), 1 tipo, 3 punto de venta, 4 número, **11 CUIT del vendedor**
+  (los nombres de columna vienen repetidos y no sirven para ubicarla),
+  23 total. El botón "CSV" de la pantalla no dispara una descarga.
+- Cada libro registra solo comprobantes con fecha de su propio período.
+- El listado de compras de un exento **no trae percepciones**.
+
 ### Xubio
 
 - Token: `POST` al TokenEndpoint con `grant_type` como form-data y credenciales
@@ -160,10 +187,11 @@ IVA (133 de 133 con la misma forma) y con altas por API:
 - **La API ignora `puntoVenta` en el alta** de compras: queda `_____` se mande
   como texto, como número o no se mande. El número completo queda en
   `numeroDocumento`. La `provincia` sí se guarda (se usa la del proveedor).
-- **Portal IVA y Recibidos no coinciden** (a confirmar): de enero a julio de
-  un cliente, lo importado desde el CSV de Portal IVA eran 133 de los 237
-  comprobantes de Recibidos, con faltantes en todos los meses y ninguna
-  Factura A. Este programa sube todo lo de Recibidos.
+- `DELETE /comprobanteCompraBean/{id}` borra la compra (verificado: deja de
+  aparecer en el listado del día).
+- **El Libro IVA presentado es un subconjunto de Recibidos** (verificado,
+  julio a octubre de 2026 de un cliente): todo lo del libro está en
+  Recibidos, pero no al revés. Ver "Lo presentado en Portal IVA es sagrado".
 
 ---
 
@@ -176,7 +204,8 @@ IVA (133 de 133 con la misma forma) y con altas por API:
 | Parseo del CSV con alícuotas reales | Funciona |
 | Alta de comprobante en Xubio | **Verificado con uno real** (`transaccionid 9000001`) |
 | Protección contra duplicados en Xubio | Funciona (17 detectados como ya cargados) |
-| Compras por `mis_comprobantes` (Recibidos → Xubio) | Funciona, modo sin IVA. Tributos sin desglosar (ver pendiente) |
+| Compras por `mis_comprobantes` (Recibidos → Xubio) | Funciona técnicamente, pero **no usar**: sube de más (ver Portal IVA) |
+| Compras desde el Libro IVA presentado (Portal IVA) | Explorado a mano; falta implementarlo |
 | Compras con IVA discriminado (inscriptos) | No implementado |
 | DAG de Airflow (`arca_xubio_sincronizacion`) | Parsea y corre; falta dejarlo como servicio |
 | 175 tests | Pasan, sin tocar la red (6 del DAG, solo con Airflow instalado) |
