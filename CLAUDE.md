@@ -187,6 +187,9 @@ IVA (133 de 133 con la misma forma) y con altas por API:
 - **La API ignora `puntoVenta` en el alta** de compras: queda `_____` se mande
   como texto, como número o no se mande. El número completo queda en
   `numeroDocumento`. La `provincia` sí se guarda (se usa la del proveedor).
+- Liquidación B (AFIP 64) es **`tipo` 17** en Xubio, con letra B en
+  `numeroDocumento` y el mismo renglón que una factura (verificado con una que
+  cargó el importador de Portal IVA de Xubio).
 - `DELETE /comprobanteCompraBean/{id}` borra la compra (verificado: deja de
   aparecer en el listado del día).
 - **El Libro IVA presentado es un subconjunto de Recibidos** (verificado,
