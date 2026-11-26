@@ -285,9 +285,9 @@ def datos_cliente_xubio(cbte: Comprobante) -> dict:
 # carga el importador de Portal IVA de Xubio (133 de 133 con la misma forma):
 #
 # * Un solo renglón por el total menos los tributos, con ``iva`` en 0 y contra
-#   un producto de compras fijo. Es como se cargan las compras de un
-#   monotributista, que no computa crédito fiscal: el IVA de la factura es
-#   costo. Las compras con IVA discriminado (responsables inscriptos) todavía
+#   un producto de compras fijo. Es como se cargan las compras de quien no
+#   computa crédito fiscal (exentos en IVA y monotributistas): el IVA de la
+#   factura es costo. Las compras con IVA discriminado (responsables inscriptos) todavía
 #   no están verificadas: ese modo no está implementado y se rechaza en vez de
 #   adivinar.
 # * "Otros Tributos" del CSV va en ``transaccionPercepcionItems``; la suma de

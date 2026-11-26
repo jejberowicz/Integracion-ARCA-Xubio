@@ -108,7 +108,7 @@ def session():
 def cliente(session):
     c = Cliente(
         cuit=CLIENTE_CUIT,
-        razon_social="Cliente Monotributista",
+        razon_social="Cliente Exento",
         fuente_ventas=FuenteVentas.MIS_COMPROBANTES,
         fuente_compras=FuenteCompras.MIS_COMPROBANTES,
         clave_fiscal_usuario=CLIENTE_CUIT,

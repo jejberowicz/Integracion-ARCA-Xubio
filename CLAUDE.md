@@ -45,7 +45,8 @@ y el registro no lo distingue. La decisión la toma quien conoce al cliente.
 Con `fuente_compras = mis_comprobantes`, `sync` baja también la solapa
 "Recibidos" (`#btnRecibidos`, misma pantalla y selectores que Emitidos), las
 guarda en `comprobantes_compra` y las sube a Xubio. Solo está implementado el
-modo **sin IVA** (monotributistas): se configura con `mapear-compras`.
+modo **sin IVA** (clientes sin crédito fiscal: exentos en IVA y
+monotributistas): se configura con `mapear-compras`.
 
 > **PENDIENTE IMPORTANTE — Otros Tributos de las compras.** El CSV de ARCA trae
 > "Otros Tributos" como un único total, sin decir qué impuesto es. Hoy van todos
@@ -146,7 +147,8 @@ acá parece raro, es porque la realidad es rara.
 Verificado contra las compras que carga el importador de Portal IVA de Xubio
 (133 de 133 con la misma forma) y con altas reales:
 
-- `comprobanteCompraBean`. Un monotributista va con **un renglón sin IVA** por
+- `comprobanteCompraBean`. Un cliente sin crédito fiscal (exento en IVA)
+  va con **un renglón sin IVA** por
   el total menos los tributos, contra un producto de compras fijo; los
   tributos van en `transaccionPercepcionItems`.
 - Proveedores en **`/ProveedorBean`, con mayúscula**: `/proveedorBean` da 500.

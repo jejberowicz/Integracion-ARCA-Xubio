@@ -527,7 +527,7 @@ class XubioClient:
             raise ErrorXubio(
                 f"{self.cliente.cuit}: el modo de compras {conf.get('modo')!r} no está "
                 "implementado. Solo se cargan compras sin IVA discriminado "
-                "(monotributistas)."
+                "(clientes sin crédito fiscal: exentos o monotributistas)."
             )
 
         # Antes de crear el proveedor: un tipo sin equivalente en Xubio no
