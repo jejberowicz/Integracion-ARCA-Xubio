@@ -31,7 +31,7 @@ from src.afip.base import ComprobanteNormalizado, FuenteVentas, registrar
 from src.afip.inferencia import inferir_alicuotas
 from src.database.models import Cliente
 from src.security import crypto
-from src.utils.helpers import formatear_cuit
+from src.utils.helpers import formatear_cuit, normalizar_cuit
 
 log = logging.getLogger(__name__)
 
@@ -191,6 +191,16 @@ def _entero(valor: str | None) -> int | None:
         return None
     m = re.search(r"\d+", valor)
     return int(m.group()) if m else None
+
+
+def _entro_directo(servicio) -> bool:
+    """Si el servicio abrió directo en el menú Emitidos/Recibidos, sin la
+    pantalla de elegir empresa (pasa cuando el usuario no representa a nadie
+    más que a sí mismo)."""
+    return (
+        servicio.locator("#btnEmitidos").count() > 0
+        and servicio.locator("a.panel:not(#btnEmitidos):not(#btnRecibidos)").count() == 0
+    )
 
 
 def _parsear_representados(textos: list[str]) -> list[tuple[str, str]]:
@@ -557,6 +567,8 @@ class MisComprobantes(FuenteVentas):
             try:
                 self._ir_al_portal(pagina, usuario, password, diagnostico)
                 servicio = self._abrir_mis_comprobantes(pagina, diagnostico)
+                if _entro_directo(servicio):
+                    return [(normalizar_cuit(usuario), "(se representa solo a sí mismo)")]
                 return _parsear_representados(
                     servicio.locator("a.panel").all_inner_texts()
                 )
@@ -636,6 +648,21 @@ class MisComprobantes(FuenteVentas):
         puede estar escrita distinto en ARCA que en nuestra base.
         """
         cuit_formateado = formatear_cuit(cliente.cuit)
+        if _entro_directo(servicio):
+            # Quien no representa a nadie más entra directo a su propio menú,
+            # sin lista de empresas (verificado contra el portal). Solo sirve
+            # si el cliente es esa misma persona.
+            if normalizar_cuit(cliente.clave_fiscal_usuario) == normalizar_cuit(cliente.cuit):
+                log.info("Entrando como %s (único representado)", cuit_formateado)
+                return
+            diag.volcar(servicio, "sin-representado")
+            raise ErrorMisComprobantes(
+                f"El usuario {cliente.clave_fiscal_usuario} solo se representa a "
+                f"sí mismo en Mis Comprobantes: no puede consultar {cuit_formateado}.\n"
+                "La empresa tiene que delegarle el servicio en su Administrador "
+                "de Relaciones."
+            )
+
         panel = servicio.locator("a.panel", has_text=cuit_formateado).first
 
         if panel.count() == 0:
