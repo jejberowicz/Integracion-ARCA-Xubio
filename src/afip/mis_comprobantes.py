@@ -314,8 +314,8 @@ class MisComprobantes(FuenteVentas):
     def validar_cliente(self, cliente: Cliente) -> None:
         if not (cliente.clave_fiscal_usuario and cliente.clave_fiscal_password):
             raise ErrorMisComprobantes(
-                f"{cliente.cuit}: la fuente 'mis_comprobantes' requiere usuario y "
-                "password de Clave Fiscal."
+                f"{cliente.cuit}: faltan las credenciales de Clave Fiscal. Se "
+                "cargan con: main.py credencial-fiscal"
             )
 
     def obtener_ventas(

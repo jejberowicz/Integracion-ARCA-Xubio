@@ -2,12 +2,18 @@
 
 Descarga las ventas de ARCA (ex AFIP) y las carga en Xubio, para varias empresas.
 
-Cada empresa elige de dónde salen sus ventas:
+**Todos los clientes van por `mis_comprobantes`** (portal de ARCA con Clave
+Fiscal): es la fuente que se configura por defecto en el alta.
 
 | Fuente | Cuándo usarla | Qué necesita |
 |---|---|---|
-| `wsfe` | El cliente factura desde un **sistema integrado por web service** (su punto de venta figura como *Factura Electrónica - Web Service* en ARCA) | Certificado digital (`.key` + `.crt`) |
-| `mis_comprobantes` | Todo el resto: **Comprobantes en Línea**, **controlador fiscal**, talonario manual | Clave Fiscal |
+| `mis_comprobantes` | **La que se usa.** Comprobantes en Línea, controlador fiscal, talonario manual | Clave Fiscal |
+| `wsfe` | *Posible adaptación a futuro, hoy no se usa.* Solo sirve si el cliente factura desde un sistema integrado por web service | Certificado digital (`.key` + `.crt`) |
+
+> **Por qué no `wsfe`.** Se evaluó y no resultó viable: ningún cliente factura
+> desde un punto de venta de web service, y nadie iba a empezar a facturar
+> desde uno nuevo solo para esto. El código queda por si algún cliente llega a
+> tener un facturador integrado por API.
 
 > **Importante.** WSFEv1 solo ve los puntos de venta habilitados para web
 > service. Si el cliente factura desde el portal de Comprobantes en Línea, sus

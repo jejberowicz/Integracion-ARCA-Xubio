@@ -70,7 +70,6 @@ def _buscar_cliente(session, cuit: str) -> Cliente | None:
 # Los secretos se cifran; el producto va adentro del JSON de configuración.
 _CAMPOS_ACTUALIZABLES = (
     ("razon_social", "razon_social", None),
-    ("fuente", "fuente_ventas", None),
     ("fuente_compras", "fuente_compras", None),
     ("ambiente", "ambiente", None),
     ("key_path", "key_path", None),
@@ -140,25 +139,29 @@ def _validar_coherencia(cliente: Cliente | None, registro: dict, fuente: str) ->
         # key_path/crt_path se deducen del CUIT si no vienen, así que siempre hay.
         return None
 
-    if not efectivo("clave_fiscal_password", "clave_fiscal_password"):
-        return (
-            "la fuente 'mis_comprobantes' necesita clave_fiscal_password "
-            "(no está en la planilla ni cargada)"
-        )
-
+    # Que falte la Clave Fiscal no impide configurar el cliente: se carga
+    # después con credencial-fiscal (ver _falta_clave_fiscal). Solo es error
+    # un dato que está y es incorrecto.
     usuario = efectivo("clave_fiscal_usuario", "clave_fiscal_usuario")
-    cuit_cliente = getattr(cliente, "cuit", None) if cliente else None
-    if not usuario and not es_persona_fisica(cuit_cliente):
-        return (
-            "falta clave_fiscal_usuario. Es una empresa, así que su propio CUIT "
-            "no sirve para entrar al portal: hay que cargar el CUIT de la "
-            "persona física que la representa"
-        )
     if usuario and not es_persona_fisica(usuario):
         return (
             f"clave_fiscal_usuario {usuario} es un CUIT de empresa. El portal de "
             "ARCA solo acepta el de una persona física (el representante)"
         )
+    return None
+
+
+def _falta_clave_fiscal(cliente: Cliente | None, registro: dict) -> str | None:
+    """Aviso (no error) para un cliente de mis_comprobantes sin Clave Fiscal."""
+    def efectivo(columna: str, atributo: str) -> Any:
+        return registro.get(columna) or (getattr(cliente, atributo, None) if cliente else None)
+
+    cuit = normalizar_cuit(registro.get("cuit") or getattr(cliente, "cuit", "") or "")
+    if not efectivo("clave_fiscal_password", "clave_fiscal_password"):
+        return "falta la Clave Fiscal (main.py credencial-fiscal)"
+    if not efectivo("clave_fiscal_usuario", "clave_fiscal_usuario") and not es_persona_fisica(cuit):
+        return ("falta clave_fiscal_usuario: es una empresa, hay que cargar el CUIT "
+                "de la persona física que la representa")
     return None
 
 
@@ -265,8 +268,9 @@ def generar_clave() -> None:
 @click.option(
     "--fuente",
     type=click.Choice(FuenteVentas.TODAS),
-    default=FuenteVentas.WSFE,
-    help="wsfe = Comprobantes en Línea (certificado); mis_comprobantes = portal ARCA.",
+    default=FuenteVentas.MIS_COMPROBANTES,
+    help="mis_comprobantes = portal ARCA (lo que se usa). wsfe = web service con "
+    "certificado: solo para un punto de venta de web service, hoy no se usa.",
 )
 @click.option("--ambiente", type=click.Choice(Ambiente.TODOS), default=Ambiente.PRODUCCION)
 @click.option("--key-path", help="Ruta al .key (solo fuente wsfe).")
@@ -329,33 +333,20 @@ def alta_cliente(
     is_flag=True,
     help="Actualizar los clientes que ya existan con los datos no vacíos de la planilla.",
 )
-@click.option(
-    "--fuente-por-defecto",
-    type=click.Choice(FuenteVentas.TODAS),
-    default=FuenteVentas.WSFE,
-    help="Fuente para las filas que no traigan la columna 'fuente'.",
-)
-def alta_masiva(
-    planilla: str, dry_run: bool, actualizar: bool, fuente_por_defecto: str
-) -> None:
+def alta_masiva(planilla: str, dry_run: bool, actualizar: bool) -> None:
     """Da de alta varios clientes desde un .xlsx o .csv.
 
-    Columnas mínimas: RAZON SOCIAL y CUIT. Opcionales: fuente, ambiente,
+    Los clientes nuevos quedan con fuente mis_comprobantes, aunque la planilla
+    diga otra cosa, y a los existentes no se les cambia la fuente: eso se hace
+    solo con cambiar-fuente. La falta de Clave Fiscal no frena el alta.
+
+    Columnas mínimas: RAZON SOCIAL y CUIT. Opcionales: ambiente,
     key_path, crt_path, clave_fiscal_usuario, clave_fiscal_password,
     xubio_client_id, xubio_secret, producto_xubio_id.
 
     Si no se indican key_path/crt_path, se asumen <CUIT>.key y <CUIT>.crt, que
     es lo que genera scripts/generar_csr.py.
     """
-    # Deshabilitado a pedido: con --actualizar pisa la configuración que ya
-    # está en la base (fuente, credenciales). Para volver a usarlo, borrar
-    # este bloque.
-    raise click.ClickException(
-        "alta-masiva está deshabilitado por ahora para no pisar la configuración "
-        "cargada. Para un cliente usá los comandos puntuales (cambiar-fuente, "
-        "credencial-fiscal, etc.)."
-    )
-
     from src.importador import leer_planilla
 
     registros = leer_planilla(planilla)
@@ -363,6 +354,7 @@ def alta_masiva(
         raise click.ClickException("La planilla no tiene filas con razón social y CUIT.")
 
     altas, omitidos, actualizados, errores = 0, 0, 0, []
+    sin_clave: list[str] = []
 
     with get_session() as session:
         for registro in registros:
@@ -375,14 +367,9 @@ def alta_masiva(
 
             existente = _buscar_cliente(session, cuit)
 
-            fuente = (
-                registro.get("fuente")
-                or (existente.fuente_ventas if existente else None)
-                or fuente_por_defecto
-            ).strip().lower()
-            if fuente not in FuenteVentas.TODAS:
-                errores.append(f"{razon}: fuente desconocida {fuente!r}")
-                continue
+            # La columna 'fuente' de la planilla se ignora a propósito: decía
+            # 'wsfe' para todos y cada actualización revertía lo configurado.
+            fuente = existente.fuente_ventas if existente else FuenteVentas.MIS_COMPROBANTES
 
             problema = _detectar_corrupcion_excel(registro) or _validar_coherencia(
                 existente, registro, fuente
@@ -390,6 +377,10 @@ def alta_masiva(
             if problema:
                 errores.append(f"{razon}: {problema}")
                 continue
+            if fuente == FuenteVentas.MIS_COMPROBANTES:
+                aviso = _falta_clave_fiscal(existente, {**registro, "cuit": cuit})
+                if aviso:
+                    sin_clave.append(f"{razon}: {aviso}")
 
             if existente:
                 if not actualizar:
@@ -434,7 +425,11 @@ def alta_masiva(
                     crt_path=crt_path,
                     clave_fiscal_usuario=(
                         registro.get("clave_fiscal_usuario")
-                        or (cuit if fuente == FuenteVentas.MIS_COMPROBANTES else None)
+                        or (
+                            cuit
+                            if fuente == FuenteVentas.MIS_COMPROBANTES and es_persona_fisica(cuit)
+                            else None
+                        )
                     ),
                     clave_fiscal_password=crypto.cifrar(
                         registro.get("clave_fiscal_password")
@@ -459,6 +454,11 @@ def alta_masiva(
         click.echo("Usá --actualizar para completar los datos de los que ya existen.")
     for e in errores:
         click.echo(f"  !! {e}")
+    if sin_clave:
+        click.echo(f"\nSin Clave Fiscal ({len(sin_clave)}): quedan configurados, pero no "
+                   "van a descargar hasta que se cargue.")
+        for s in sin_clave:
+            click.echo(f"  -  {s}")
 
     sin_xubio = [r for r in registros if not r.get("xubio_client_id")]
     if sin_xubio and not errores:
@@ -1050,7 +1050,14 @@ def cambiar_fuente(
             anterior = cliente.fuente_ventas
             cliente.fuente_ventas = fuente
             _completar_defaults(cliente, fuente, dry_run=False)
-            click.echo(f"  {cliente.razon_social[:38]:<38} {anterior} -> {fuente}")
+            aviso = (
+                _falta_clave_fiscal(cliente, {})
+                if fuente == FuenteVentas.MIS_COMPROBANTES else None
+            )
+            click.echo(
+                f"  {cliente.razon_social[:38]:<38} {anterior} -> {fuente}"
+                + (f"   ({aviso})" if aviso else "")
+            )
 
 
 @cli.command("cambiar-ambiente")

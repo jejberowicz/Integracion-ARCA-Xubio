@@ -34,6 +34,13 @@ Flujo: ARCA → `ComprobanteNormalizado` → tabla `comprobantes_venta` → Xubi
 La fuente se elige por cliente (`clientes_afip.fuente_ventas`); el orquestador
 no sabe cuál es.
 
+**Todos los clientes van por `mis_comprobantes`**, y es lo que queda al dar de
+alta. `wsfe` (certificado + punto de venta de web service) se evaluó y **no es
+viable hoy**: ningún cliente factura desde un punto de venta de web service y
+nadie iba a abrir uno nuevo solo para esto. El código queda como posible
+adaptación a futuro. Un cliente en `mis_comprobantes` puede no tener todavía
+la Clave Fiscal: queda configurado y el sync avisa que faltan las credenciales.
+
 **Compras.** Xubio tiene su propio módulo de importación desde Portal IVA, así
 que para muchos clientes las compras no son asunto de este programa: cargarlas
 también las duplicaría. Eso se registra en `clientes_afip.fuente_compras`
@@ -213,7 +220,7 @@ IVA (133 de 133 con la misma forma) y con altas por API:
 | Pieza | Estado |
 |---|---|
 | Descarga por `mis_comprobantes` (scraping) | Funciona end-to-end |
-| Descarga por `wsfe` | Funciona, pero casi ningún cliente la puede usar |
+| Descarga por `wsfe` | Funciona, pero no se usa: queda como adaptación a futuro |
 | Parseo del CSV con alícuotas reales | Funciona |
 | Alta de comprobante en Xubio | **Verificado con uno real** (`transaccionid 9000001`) |
 | Protección contra duplicados en Xubio | Funciona (17 detectados como ya cargados) |
@@ -272,7 +279,10 @@ cambió: el DAG llama a `main.py` por subprocess, igual que hacía el shell.
 
 ## Trampas conocidas
 
-1. **`alta-masiva` está deshabilitado** (pisaba la configuración de la base). Además, la columna `fuente` de la planilla decía `wsfe` para los 20. Cada
+1. **`alta-masiva` ignora la columna `fuente` de la planilla.** Decía `wsfe`
+   para los 20 y cada `--actualizar` revertía lo configurado. Ahora los
+   clientes nuevos quedan en `mis_comprobantes` y a los existentes no se les
+   cambia la fuente (solo con `cambiar-fuente`). Cada
    `alta-masiva --actualizar` revierte a `wsfe` los clientes que se hayan
    pasado a `mis_comprobantes`. Hay que corregir la planilla.
 2. **Excel rompe los identificadores largos.** El `client_id` de Xubio tiene 99

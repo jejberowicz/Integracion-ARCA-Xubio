@@ -88,7 +88,7 @@ class Cliente(Base):
     cuit: Mapped[str] = mapped_column(String(11), nullable=False, unique=True)
 
     fuente_ventas: Mapped[str] = mapped_column(
-        String(30), nullable=False, default=FuenteVentas.WSFE
+        String(30), nullable=False, default=FuenteVentas.MIS_COMPROBANTES
     )
     #: Las compras pueden no ser asunto nuestro: ver FuenteCompras.
     fuente_compras: Mapped[str] = mapped_column(
@@ -147,11 +147,9 @@ class Cliente(Base):
             "(key_path IS NOT NULL AND crt_path IS NOT NULL)",
             name="ck_cliente_wsfe_requiere_certificados",
         ),
-        CheckConstraint(
-            "(fuente_ventas <> 'mis_comprobantes') OR "
-            "(clave_fiscal_usuario IS NOT NULL AND clave_fiscal_password IS NOT NULL)",
-            name="ck_cliente_mc_requiere_clave_fiscal",
-        ),
+        # mis_comprobantes NO exige la Clave Fiscal: todos los clientes se
+        # configuran así desde el alta, aunque la clave se cargue después. Sin
+        # clave, el sync avisa que faltan las credenciales.
     )
 
     def __repr__(self) -> str:

@@ -41,6 +41,62 @@ def crear_tablas() -> None:
     """Crea el esquema y agrega las columnas que falten."""
     Base.metadata.create_all(engine)
     _agregar_columnas_faltantes()
+    _quitar_restricciones_viejas()
+
+
+#: CHECK que ya no forman parte del modelo, por tabla.
+RESTRICCIONES_VIEJAS = {"clientes_afip": ("ck_cliente_mc_requiere_clave_fiscal",)}
+
+
+def _quitar_restricciones_viejas() -> None:
+    """Saca de las bases existentes los CHECK que el modelo ya no tiene.
+
+    SQLite no tiene DROP CONSTRAINT: la tabla se reconstruye con el esquema
+    actual y se copian las filas (el procedimiento que recomienda SQLite).
+    """
+    from sqlalchemy import inspect, text
+    from sqlalchemy.schema import CreateTable
+
+    for nombre, restricciones in RESTRICCIONES_VIEJAS.items():
+        if engine.dialect.name != "sqlite":
+            with engine.begin() as conexion:
+                for r in restricciones:
+                    conexion.execute(text(f"ALTER TABLE {nombre} DROP CONSTRAINT IF EXISTS {r}"))
+            continue
+
+        with engine.connect() as conexion:
+            ddl = conexion.execute(
+                text("SELECT sql FROM sqlite_master WHERE type='table' AND name=:n"),
+                {"n": nombre},
+            ).scalar()
+        if not ddl or not any(r in ddl for r in restricciones):
+            continue
+
+        tabla = Base.metadata.tables[nombre]
+        temporal = f"{nombre}__nueva"
+        columnas_viejas = {c["name"] for c in inspect(engine).get_columns(nombre)}
+        columnas = ", ".join(c.name for c in tabla.columns if c.name in columnas_viejas)
+        nueva = str(CreateTable(tabla).compile(engine)).replace(
+            f"CREATE TABLE {nombre} ", f"CREATE TABLE {temporal} ", 1
+        )
+        with engine.connect() as conexion:
+            conexion.exec_driver_sql("PRAGMA foreign_keys=OFF")
+            conexion.commit()
+            with conexion.begin():
+                conexion.exec_driver_sql(nueva)
+                conexion.exec_driver_sql(
+                    f"INSERT INTO {temporal} ({columnas}) SELECT {columnas} FROM {nombre}"
+                )
+                conexion.exec_driver_sql(f"DROP TABLE {nombre}")
+                conexion.exec_driver_sql(f"ALTER TABLE {temporal} RENAME TO {nombre}")
+                for indice in tabla.indexes:
+                    indice.create(conexion)
+                malos = conexion.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
+                if malos:
+                    raise RuntimeError(f"Claves foráneas rotas al migrar {nombre}: {malos}")
+            conexion.exec_driver_sql("PRAGMA foreign_keys=ON")
+            conexion.commit()
+        log.info("Restricciones viejas quitadas de %s: %s", nombre, restricciones)
 
 
 def _agregar_columnas_faltantes() -> None:
