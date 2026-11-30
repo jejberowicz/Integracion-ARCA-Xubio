@@ -105,6 +105,12 @@ acá parece raro, es porque la realidad es rara.
   `a.dropdown-item`; **abre una pestaña nueva**.
 - La primera pantalla del servicio lista un panel por empresa representada
   (`a.panel`); el propio usuario aparece **dos veces**.
+- Quien **solo se representa a sí mismo** no ve la lista de empresas: el
+  servicio abre directo en el menú Emitidos/Recibidos
+  (`setearContribuyente.do?idContribuyente=0`).
+- Al entrar, el portal puede mostrar avisos que **tapan el buscador** (ej.:
+  "Registrar correo electrónico"). Se cierran con "Recordar más tarde"; si no,
+  parece que el usuario no tiene el servicio.
 - Después: `#btnEmitidos` → `#fechaEmision` (un solo campo, daterangepicker,
   formato `dd/mm/aaaa - dd/mm/aaaa`) → `#buscarComprobantes`.
 - **La descarga es un ZIP** con el CSV adentro.
@@ -266,7 +272,7 @@ cambió: el DAG llama a `main.py` por subprocess, igual que hacía el shell.
 
 ## Trampas conocidas
 
-1. **La columna `fuente` de la planilla dice `wsfe` para los 20.** Cada
+1. **`alta-masiva` está deshabilitado** (pisaba la configuración de la base). Además, la columna `fuente` de la planilla decía `wsfe` para los 20. Cada
    `alta-masiva --actualizar` revierte a `wsfe` los clientes que se hayan
    pasado a `mis_comprobantes`. Hay que corregir la planilla.
 2. **Excel rompe los identificadores largos.** El `client_id` de Xubio tiene 99

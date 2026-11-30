@@ -193,6 +193,22 @@ def _entero(valor: str | None) -> int | None:
     return int(m.group()) if m else None
 
 
+# Avisos que el portal muestra al entrar y que tapan el buscador. Solo se
+# cierran con la opción que posterga el aviso: nunca se acepta nada.
+AVISOS_POSTERGABLES = ("Recordar más tarde",)
+
+
+def _cerrar_avisos_del_portal(pagina) -> None:
+    """Cierra los carteles del portal que tapan el buscador (ej.: el que pide
+    registrar el correo electrónico; verificado contra el portal)."""
+    for texto in AVISOS_POSTERGABLES:
+        boton = pagina.get_by_role("button", name=texto)
+        if boton.count() and boton.first.is_visible():
+            log.info("Cerrando aviso del portal (%s)", texto)
+            boton.first.click()
+            pagina.wait_for_timeout(1000)
+
+
 def _entro_directo(servicio) -> bool:
     """Si el servicio abrió directo en el menú Emitidos/Recibidos, sin la
     pantalla de elegir empresa (pasa cuando el usuario no representa a nadie
@@ -615,6 +631,7 @@ class MisComprobantes(FuenteVentas):
     def _abrir_mis_comprobantes(self, pagina, diag: "Diagnostico"):
         """Abre el servicio desde el buscador del portal y devuelve su pestaña."""
         log.info("Abriendo %s desde el portal", NOMBRE_SERVICIO)
+        _cerrar_avisos_del_portal(pagina)
         pagina.fill(BUSCADOR_PORTAL, NOMBRE_SERVICIO)
         pagina.wait_for_timeout(2500)  # el buscador filtra por JS mientras se tipea
 

@@ -347,6 +347,15 @@ def alta_masiva(
     Si no se indican key_path/crt_path, se asumen <CUIT>.key y <CUIT>.crt, que
     es lo que genera scripts/generar_csr.py.
     """
+    # Deshabilitado a pedido: con --actualizar pisa la configuración que ya
+    # está en la base (fuente, credenciales). Para volver a usarlo, borrar
+    # este bloque.
+    raise click.ClickException(
+        "alta-masiva está deshabilitado por ahora para no pisar la configuración "
+        "cargada. Para un cliente usá los comandos puntuales (cambiar-fuente, "
+        "credencial-fiscal, etc.)."
+    )
+
     from src.importador import leer_planilla
 
     registros = leer_planilla(planilla)
