@@ -398,6 +398,49 @@ class Verificacion(Base):
     )
 
 
+class FilaManual(Base):
+    """Un control que se marca a mano en el monitoreo (ej.: un extracto bancario).
+
+    Cada mes se marca con un clic: rojo (no tenemos el extracto), amarillo
+    (lo tenemos pero no está pasado a la contabilidad) o verde (pasado).
+    """
+
+    __tablename__ = "filas_manuales"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cliente_id: Mapped[int] = mapped_column(
+        ForeignKey("clientes_afip.id", ondelete="CASCADE"), nullable=False
+    )
+    nombre: Mapped[str] = mapped_column(String(80), nullable=False)
+    orden: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+    __table_args__ = (UniqueConstraint("cliente_id", "nombre", name="uq_fila_manual"),)
+
+
+class EstadoManual(Base):
+    """El estado de una fila manual en un mes."""
+
+    __tablename__ = "estados_manuales"
+
+    ROJO, AMARILLO, VERDE = "rojo", "amarillo", "verde"
+    TODOS = (ROJO, AMARILLO, VERDE)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    fila_id: Mapped[int] = mapped_column(
+        ForeignKey("filas_manuales.id", ondelete="CASCADE"), nullable=False
+    )
+    periodo: Mapped[str] = mapped_column(String(7), nullable=False)  # "AAAA-MM"
+    estado: Mapped[str] = mapped_column(String(10), nullable=False)
+    actualizado_en: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("fila_id", "periodo", name="uq_estado_manual"),
+        CheckConstraint(f"estado IN {TODOS}", name="ck_estado_manual"),
+    )
+
+
 class TicketAcceso(Base):
     """Ticket de Acceso (TA) de WSAA cacheado.
 

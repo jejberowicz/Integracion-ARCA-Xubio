@@ -91,6 +91,18 @@ como grilla cliente × mes, con el detalle al pasar el mouse. Los comprobantes
 sin importe neto (que Xubio no acepta) no cuentan como faltantes: se listan
 aparte. Solo lee; el programador la corre después de cada carga.
 
+Colores del monitoreo (`color_celda` en `src/web/app.py`): **verde** cargado
+(coincide con ARCA, o cargado sin poder verificar), **amarillo** se intentó y
+hubo errores (o Xubio tiene de más), **rojo** no está cargado. El mes en curso
+y los siguientes nunca van en rojo. Sin credenciales de Xubio no hay forma de
+saber qué hay cargado: se juzga por lo que subió el programa.
+
+**Filas manuales** (`filas_manuales`, `estados_manuales`): controles que se
+marcan con un clic en el monitoreo, como un extracto bancario. Rojo: no
+tenemos el extracto; amarillo: lo tenemos y falta pasarlo; verde: pasado. Se
+agregan y quitan desde la misma pantalla. Los nombres de las filas son datos
+del cliente: viven en la base, no en el código.
+
 > **PENDIENTE IMPORTANTE — Otros Tributos de las compras.** El CSV de ARCA trae
 > "Otros Tributos" como un único total, sin decir qué impuesto es. Hoy van todos
 > a la percepción configurada ("Otras Percepciones", −130). Hay que cruzarlos
@@ -268,7 +280,7 @@ IVA (133 de 133 con la misma forma) y con altas por API:
 | Compras `libro_iva` (Recibidos filtrado por el libro presentado) | Verificado en vivo: agosto a octubre 2026 de un cliente concilian exacto contra Xubio |
 | Compras con IVA discriminado (inscriptos) | No implementado |
 | DAG de Airflow (`arca_xubio_sincronizacion`) | Parsea y corre; falta dejarlo como servicio |
-| 227 tests | Pasan, sin tocar la red (6 del DAG, solo con Airflow instalado) |
+| 231 tests | Pasan, sin tocar la red (6 del DAG, solo con Airflow instalado) |
 
 ### Clientes
 

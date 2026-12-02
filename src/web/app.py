@@ -18,13 +18,25 @@ import datetime as dt
 import hmac
 import os
 import secrets
+from dataclasses import dataclass
 from typing import Callable
 
-from flask import Flask, abort, flash, redirect, render_template, request, session, url_for
+from flask import Flask, abort, flash, jsonify, redirect, render_template, request, session, url_for
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from src.database.models import Cliente, FuenteCompras, FuenteVentas, LogSync, Verificacion
+from src.database.models import (
+    Cliente,
+    Comprobante,
+    ComprobanteCompra,
+    EstadoManual,
+    EstadoSync,
+    FilaManual,
+    FuenteCompras,
+    FuenteVentas,
+    LogSync,
+    Verificacion,
+)
 from src.security import crypto
 from src.utils.helpers import cuit_valido, es_persona_fisica, formatear_cuit, normalizar_cuit
 
@@ -79,16 +91,28 @@ def faltantes(cliente: Cliente) -> list[str]:
 
 MESES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
 
-ETIQUETA_ESTADO = {
-    Verificacion.OK: "Coincide con ARCA",
-    Verificacion.DIFERENCIAS: "Hay diferencias",
-    Verificacion.SIN_XUBIO: "Sin credenciales de Xubio: solo se contó ARCA",
-    Verificacion.ESPERANDO_LIBRO: "Esperando que se presente el Libro IVA",
-    Verificacion.ERROR: "No se pudo verificar",
-}
-
 ORIGEN = {"emitidos": "Mis Comprobantes (Emitidos)", "recibidos": "Mis Comprobantes (Recibidos)",
           "libro_iva": "Libro IVA presentado"}
+
+VERDE, AMARILLO, ROJO, GRIS, NEUTRO = "verde", "amarillo", "rojo", "gris", "neutro"
+
+TITULO_COLOR = {
+    VERDE: "Cargado",
+    AMARILLO: "Se intentó cargar y hubo errores",
+    ROJO: "No está cargado",
+    GRIS: "Todavía no se verificó",
+    NEUTRO: "Mes en curso o futuro",
+}
+
+
+@dataclass
+class Carga:
+    """Lo que hizo este programa con los comprobantes de un mes."""
+
+    subidos: int = 0
+    con_error: int = 0
+    pendientes: int = 0
+    error_ejemplo: str | None = None
 
 
 def _lista(nombre: str, numeros: list | None, tope: int = 6) -> list[str]:
@@ -98,40 +122,125 @@ def _lista(nombre: str, numeros: list | None, tope: int = 6) -> list[str]:
     return [f"{nombre} ({len(numeros)}): " + ", ".join(numeros[:tope]) + extra]
 
 
-def _celda(v: Verificacion | None, cerrado: bool, tipo: str, mes: int, anio: int) -> dict:
-    """Color y texto del recuadro de un mes."""
-    titulo = f"{tipo.capitalize()} {MESES[mes - 1]}-{str(anio)[2:]}"
+def color_celda(v: Verificacion | None, carga: Carga, cerrado: bool) -> tuple[str, str]:
+    """Color y texto corto de un recuadro de ventas o compras.
+
+    Verde: cargado y coincide con ARCA, o cargado sin poder verificarlo.
+    Amarillo: se intentó cargar y hubo errores (o Xubio tiene de más).
+    Rojo: no está cargado. Nunca para el mes en curso o posteriores.
+    """
     if not cerrado:
-        return {"clase": "futuro", "texto": "", "tip": f"{titulo}\nEl mes todavía no cerró."}
-    if v is None:
-        return {"clase": "sin_verificar", "texto": "", "tip": f"{titulo}\nTodavía no se verificó."}
-    lineas = [titulo, ETIQUETA_ESTADO.get(v.estado, v.estado)]
-    if v.origen:
-        lineas.append(f"Fuente ARCA: {ORIGEN.get(v.origen, v.origen)}")
-    if v.en_afip is not None:
-        lineas.append(f"En ARCA: {v.en_afip}" + (f"  ·  En Xubio: {v.en_xubio}" if v.en_xubio is not None else ""))
-    lineas += _lista("Faltan en Xubio", v.faltan)
-    lineas += _lista("Sobran en Xubio", v.sobran)
-    lineas += _lista("Xubio no los acepta (sin importe)", v.no_cargables)
-    if v.detalle:
-        lineas.append(v.detalle[:300])
-    fecha = v.verificado_en
-    if fecha is not None:
-        if fecha.tzinfo is None:
-            fecha = fecha.replace(tzinfo=dt.timezone.utc)
+        if carga.con_error:
+            return AMARILLO, "!"
+        return (VERDE, str(carga.subidos)) if carga.subidos else (NEUTRO, "")
+
+    if v is not None and v.estado == Verificacion.OK:
+        return VERDE, str(v.en_afip or 0)
+    if v is not None and v.estado == Verificacion.DIFERENCIAS:
+        if v.faltan:
+            return (AMARILLO, "!") if carga.con_error else (ROJO, f"−{len(v.faltan)}")
+        return AMARILLO, f"+{len(v.sobran or [])}"
+
+    # Sin una comparación contra Xubio: se juzga por lo que cargó el programa.
+    if carga.con_error:
+        return AMARILLO, "!"
+    if carga.pendientes:
+        return ROJO, f"−{carga.pendientes}"
+    if v is not None and v.estado == Verificacion.SIN_XUBIO:
+        if not v.en_afip:
+            return VERDE, "0"
+        return (VERDE, str(carga.subidos)) if carga.subidos >= v.en_afip else (ROJO, f"−{v.en_afip - carga.subidos}")
+    if carga.subidos:
+        return VERDE, str(carga.subidos)
+    if v is not None and v.estado == Verificacion.ESPERANDO_LIBRO:
+        return (VERDE, "0") if not v.en_afip else (ROJO, "…")
+    return GRIS, ""
+
+
+def _celda(v: Verificacion | None, carga: Carga, cerrado: bool, tipo: str, mes: int, anio: int) -> dict:
+    clase, texto = color_celda(v, carga, cerrado)
+    lineas = [f"{tipo.capitalize()} {MESES[mes - 1]}-{str(anio)[2:]}", TITULO_COLOR[clase]]
+    if v is not None:
+        if v.estado == Verificacion.OK:
+            lineas[-1] = "Cargado y coincide con ARCA"
+        elif v.estado == Verificacion.SIN_XUBIO:
+            lineas.append("Sin credenciales de Xubio: no se pudo comparar")
+        elif v.estado == Verificacion.ESPERANDO_LIBRO:
+            lineas.append("El Libro IVA del mes todavía no está presentado")
+        elif v.estado == Verificacion.ERROR:
+            lineas.append("La verificación falló: " + (v.detalle or "")[:200])
+        if v.origen:
+            lineas.append(f"Fuente ARCA: {ORIGEN.get(v.origen, v.origen)}")
+        if v.en_afip is not None:
+            lineas.append(f"En ARCA: {v.en_afip}" + (f"  ·  En Xubio: {v.en_xubio}" if v.en_xubio is not None else ""))
+        lineas += _lista("Faltan en Xubio", v.faltan)
+        lineas += _lista("Sobran en Xubio", v.sobran)
+        lineas += _lista("Xubio no los acepta (sin importe)", v.no_cargables)
+    if carga.subidos or carga.con_error or carga.pendientes:
+        lineas.append(
+            f"Cargados por el programa: {carga.subidos}"
+            + (f"  ·  con error: {carga.con_error}" if carga.con_error else "")
+            + (f"  ·  pendientes: {carga.pendientes}" if carga.pendientes else "")
+        )
+    if carga.error_ejemplo:
+        lineas.append("Error: " + carga.error_ejemplo[:200])
+    if v is not None and v.verificado_en is not None:
+        fecha = v.verificado_en if v.verificado_en.tzinfo else v.verificado_en.replace(tzinfo=dt.timezone.utc)
         lineas.append(f"Verificado el {fecha.astimezone():%d/%m/%Y %H:%M}")
-    texto = ""
-    if v.estado == Verificacion.OK:
-        texto = str(v.en_afip)
-    elif v.estado == Verificacion.DIFERENCIAS:
-        texto = f"−{len(v.faltan or [])}" if v.faltan else f"+{len(v.sobran or [])}"
-    elif v.estado == Verificacion.SIN_XUBIO:
-        texto = str(v.en_afip)
-    elif v.estado == Verificacion.ERROR:
-        texto = "!"
-    elif v.estado == Verificacion.ESPERANDO_LIBRO:
-        texto = "…"
-    return {"clase": v.estado, "texto": texto, "tip": "\n".join(lineas)}
+    return {"clase": clase, "texto": texto, "tip": "\n".join(lineas)}
+
+
+#: Ciclo de una fila manual al hacer clic. En meses cerrados, sin marca es rojo
+#: (no tenemos el extracto); en el mes en curso o posteriores, sin marca es
+#: neutro (todavía no puede haber extracto).
+TIP_MANUAL = {
+    ROJO: "No tenemos el extracto",
+    AMARILLO: "Tenemos el extracto, falta pasarlo a la contabilidad",
+    VERDE: "Extracto pasado a la contabilidad",
+    NEUTRO: "Mes en curso: todavía no puede haber extracto",
+}
+
+
+def celda_manual(estado: str | None, cerrado: bool, nombre: str, mes: int, anio: int) -> dict:
+    clase = estado or (ROJO if cerrado else NEUTRO)
+    return {
+        "clase": clase, "texto": "",
+        "tip": f"{nombre} {MESES[mes - 1]}-{str(anio)[2:]}\n{TIP_MANUAL[clase]}\nClic para cambiar",
+    }
+
+
+def siguiente_manual(estado: str | None, cerrado: bool) -> str | None:
+    """Próximo estado al hacer clic. None = sin marca (rojo o neutro según el mes)."""
+    orden = [None, EstadoManual.AMARILLO, EstadoManual.VERDE]  # None: rojo o neutro
+    actual = None if estado == EstadoManual.ROJO else estado
+    return orden[(orden.index(actual) + 1) % len(orden)]
+
+
+def _cargas(s: Session, anio: int) -> dict[tuple[int, str, str], Carga]:
+    """Por cliente, mes y tipo: cuántos comprobantes subió el programa, cuántos
+    fallaron y cuántos esperan."""
+    resultado: dict[tuple[int, str, str], Carga] = {}
+    for tipo, modelo in (("ventas", Comprobante), ("compras", ComprobanteCompra)):
+        mes = func.strftime("%Y-%m", modelo.fecha)
+        consulta = (
+            select(modelo.cliente_id, mes, modelo.estado_sync, func.count(), func.max(modelo.error_sync))
+            .where(modelo.fecha.between(dt.date(anio, 1, 1), dt.date(anio, 12, 31)))
+            .group_by(modelo.cliente_id, mes, modelo.estado_sync)
+        )
+        for cliente_id, periodo, estado, cantidad, error in s.execute(consulta):
+            carga = resultado.setdefault((cliente_id, periodo, tipo), Carga())
+            if estado == EstadoSync.SUBIDO:
+                carga.subidos += cantidad
+            elif estado == EstadoSync.ERROR:
+                carga.con_error += cantidad
+                carga.error_ejemplo = carga.error_ejemplo or error
+            elif estado == EstadoSync.PENDIENTE:
+                carga.pendientes += cantidad
+    return resultado
+
+
+def _cerrado(anio: int, mes: int, hoy: dt.date) -> bool:
+    return (dt.date(anio, mes, 1) + dt.timedelta(days=32)).replace(day=1) <= hoy
 
 
 def create_app(session_factory: Callable[[], Session] | None = None, testing: bool = False) -> Flask:
@@ -232,21 +341,98 @@ def create_app(session_factory: Callable[[], Session] | None = None, testing: bo
                 (v.cliente_id, v.periodo, v.tipo): v
                 for v in s.scalars(select(Verificacion).where(Verificacion.periodo.like(f"{anio}-%")))
             }
+            cargas = _cargas(s, anio)
+            filas_manuales: dict[int, list[FilaManual]] = {}
+            for fm in s.scalars(select(FilaManual).order_by(FilaManual.orden, FilaManual.nombre)):
+                filas_manuales.setdefault(fm.cliente_id, []).append(fm)
+            estados = {
+                (e.fila_id, e.periodo): e.estado
+                for e in s.scalars(select(EstadoManual).where(EstadoManual.periodo.like(f"{anio}-%")))
+            }
             filas = []
             for c in clientes:
-                celdas = {"ventas": [], "compras": []}
-                for mes in range(1, 13):
-                    periodo = f"{anio}-{mes:02d}"
-                    cerrado = (dt.date(anio, mes, 1) + dt.timedelta(days=32)).replace(day=1) <= hoy
-                    for tipo in celdas:
-                        v = verifs.get((c.id, periodo, tipo))
-                        celdas[tipo].append(_celda(v, cerrado, tipo, mes, anio))
-                filas.append({"c": c, "celdas": celdas})
+                renglones = []
+                for tipo in ("ventas", "compras"):
+                    celdas = []
+                    for mes in range(1, 13):
+                        periodo = f"{anio}-{mes:02d}"
+                        celdas.append(_celda(
+                            verifs.get((c.id, periodo, tipo)),
+                            cargas.get((c.id, periodo, tipo), Carga()),
+                            _cerrado(anio, mes, hoy), tipo, mes, anio,
+                        ))
+                    renglones.append({"nombre": tipo, "celdas": celdas, "fila_id": None})
+                for fm in filas_manuales.get(c.id, []):
+                    celdas = []
+                    for mes in range(1, 13):
+                        periodo = f"{anio}-{mes:02d}"
+                        celda = celda_manual(estados.get((fm.id, periodo)), _cerrado(anio, mes, hoy), fm.nombre, mes, anio)
+                        celda["periodo"] = periodo
+                        celdas.append(celda)
+                    renglones.append({"nombre": fm.nombre, "celdas": celdas, "fila_id": fm.id})
+                filas.append({"c": c, "renglones": renglones})
             s.expunge_all()
         return render_template(
             "monitoreo.html", filas=filas, anio=anio, meses=MESES,
             ultima=max((v.verificado_en for v in verifs.values()), default=None),
         )
+
+    @app.post("/monitoreo/manual")
+    def cambiar_manual():
+        """Clic en un recuadro de una fila manual: pasa al estado siguiente."""
+        periodo = request.form.get("periodo") or ""
+        try:
+            anio, mes = (int(x) for x in periodo.split("-"))
+            fila_id = int(request.form.get("fila_id") or "")
+            dt.date(anio, mes, 1)
+        except ValueError:
+            abort(400, "Período o fila inválidos.")
+        cerrado = _cerrado(anio, mes, dt.date.today())
+        with session_factory() as s:
+            fila = s.get(FilaManual, fila_id)
+            if fila is None:
+                abort(404, "No existe esa fila.")
+            actual = s.scalar(select(EstadoManual).where(
+                EstadoManual.fila_id == fila_id, EstadoManual.periodo == periodo))
+            nuevo = siguiente_manual(actual.estado if actual else None, cerrado)
+            if nuevo is None:
+                if actual is not None:
+                    s.delete(actual)
+            elif actual is None:
+                s.add(EstadoManual(fila_id=fila_id, periodo=periodo, estado=nuevo))
+            else:
+                actual.estado = nuevo
+            s.commit()
+            return jsonify(celda_manual(nuevo, cerrado, fila.nombre, mes, anio))
+
+    @app.post("/monitoreo/fila")
+    def agregar_fila():
+        """Agrega una fila manual (ej.: "Banco Galicia") a un cliente."""
+        cuit = normalizar_cuit(request.form.get("cuit") or "")
+        nombre = " ".join((request.form.get("nombre") or "").split())[:80]
+        if not nombre:
+            flash("Falta el nombre de la fila.", "error")
+            return redirect(url_for("monitoreo"))
+        with session_factory() as s:
+            cliente = _cliente_o_404(s, cuit)
+            if s.scalar(select(FilaManual).where(FilaManual.cliente_id == cliente.id, FilaManual.nombre == nombre)):
+                flash(f"{cliente.razon_social} ya tiene la fila {nombre}.", "error")
+            else:
+                s.add(FilaManual(cliente_id=cliente.id, nombre=nombre))
+                s.commit()
+                flash(f"{cliente.razon_social}: fila {nombre} agregada.", "ok")
+        return redirect(url_for("monitoreo"))
+
+    @app.post("/monitoreo/fila/<int:fila_id>/quitar")
+    def quitar_fila(fila_id: int):
+        with session_factory() as s:
+            fila = s.get(FilaManual, fila_id)
+            if fila is None:
+                abort(404, "No existe esa fila.")
+            s.delete(fila)
+            s.commit()
+            flash(f"Fila {fila.nombre} quitada.", "ok")
+        return redirect(url_for("monitoreo"))
 
     @app.post("/cliente/<cuit>")
     def guardar(cuit: str):

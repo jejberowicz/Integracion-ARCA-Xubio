@@ -3,10 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf" content="{{ csrf() }}">
 <title>Monitoreo {{ anio }}</title>
 <style>
   :root { --fondo:#f6f7f9; --carta:#fff; --borde:#dde1e6; --texto:#1d232b; --suave:#5b6573; --acento:#2b59c3;
-          --ok:#8fd16a; --dif:#f5c84c; --error:#e86a6a; --sinx:#cfe3c4; --esp:#a9c8f0; --pend:#e9ecef; --fut:#ffffff; }
+          --verde:#8fd16a; --amarillo:#f5c84c; --rojo:#e86a6a; --gris:#e9ecef; --neutro:#ffffff; }
   * { box-sizing:border-box; }
   body { margin:0; font:14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--fondo); color:var(--texto); }
   header { padding:20px 24px 4px; display:flex; flex-wrap:wrap; gap:12px; align-items:baseline; }
@@ -24,13 +25,21 @@
   td.tipo { color:var(--suave); font-size:12px; padding:0 8px; white-space:nowrap; }
   tr.sep td { height:6px; }
   td.c { height:30px; min-width:52px; border-radius:4px; text-align:center; font-size:12px; font-weight:600; color:#1d232b; position:relative; cursor:default; border:1px solid #0000000d; }
-  .ok { background:var(--ok); } .diferencias { background:var(--dif); } .error { background:var(--error); color:#fff; }
-  .sin_xubio { background:var(--sinx); } .esperando_libro { background:var(--esp); }
-  .sin_verificar { background:var(--pend); } .futuro { background:var(--fut); border:1px dashed var(--borde); }
+  .verde { background:var(--verde); } .amarillo { background:var(--amarillo); } .rojo { background:var(--rojo); color:#fff; }
+  .gris { background:var(--gris); } .neutro { background:var(--neutro); border:1px dashed var(--borde); }
+  td.manual { cursor:pointer; } td.manual:hover { outline:2px solid #1d232b55; }
+  td.manual.guardando { opacity:.5; }
+  td.tipo.manual-nombre { font-style:italic; }
   td.c:hover::after { content:attr(data-tip); white-space:pre-line; position:absolute; z-index:10; left:50%; top:100%; transform:translateX(-50%); margin-top:6px;
     background:#1d232b; color:#fff; font-weight:400; text-align:left; padding:8px 10px; border-radius:6px; min-width:240px; max-width:360px; box-shadow:0 4px 14px #0003; }
   td.c:nth-last-child(-n+3):hover::after { left:auto; right:0; transform:none; }
   .nota { font-size:12px; color:var(--suave); margin-top:12px; }
+  .mensaje { padding:8px 12px; border-radius:8px; margin:8px 0; background:#e5f4ec; color:#1f7a4d; }
+  .mensaje.error { background:#fde8e9; color:#a3262e; }
+  form.agregar { margin-top:16px; display:flex; gap:8px; flex-wrap:wrap; align-items:center; font-size:13px; }
+  form.agregar select, form.agregar input { font:inherit; padding:5px 8px; border:1px solid var(--borde); border-radius:6px; }
+  form.agregar button, button.quitar { font:inherit; padding:5px 10px; border-radius:6px; border:1px solid var(--acento); background:var(--acento); color:#fff; cursor:pointer; }
+  button.quitar { background:none; border:none; color:var(--suave); padding:0 4px; font-size:12px; }
 </style>
 </head>
 <body>
@@ -41,24 +50,35 @@
   {% if ultima %}Última verificación: {{ ultima|fecha }}.{% endif %}</p>
 </header>
 <main>
+  {% for categoria, texto in get_flashed_messages(with_categories=true) %}
+    <div class="mensaje {{ categoria }}">{{ texto }}</div>
+  {% endfor %}
   <div class="leyenda">
-    <span style="--c:var(--ok)">Coincide (número = comprobantes)</span>
-    <span style="--c:var(--dif)">Diferencias (−faltan / +sobran)</span>
-    <span style="--c:var(--esp)">Esperando Libro IVA</span>
-    <span style="--c:var(--sinx)">Sin Xubio: solo ARCA</span>
-    <span style="--c:var(--error)">Error</span>
-    <span style="--c:var(--pend)">Sin verificar</span>
+    <span style="--c:var(--verde)">Cargado (coincide con ARCA, o no se puede verificar)</span>
+    <span style="--c:var(--amarillo)">Se intentó cargar y hubo errores</span>
+    <span style="--c:var(--rojo)">No está cargado (−n: cuántos faltan)</span>
+    <span style="--c:var(--gris)">Sin verificar</span>
+    <span style="--c:var(--neutro)">Mes en curso o futuro</span>
   </div>
+  <p class="nota" style="margin-top:-6px">Filas en cursiva (extractos): clic para cambiar. Rojo: no tenemos el extracto · Amarillo: lo tenemos, falta pasarlo · Verde: pasado.</p>
   <div class="envoltura">
   <table>
     <thead><tr><th class="cliente">Cliente</th><th></th>{% for m in meses %}<th>{{ m }}-{{ (anio|string)[2:] }}</th>{% endfor %}</tr></thead>
     <tbody>
     {% for f in filas %}
       <tr><td class="cliente" colspan="14">{{ f.c.razon_social }} <span style="color:var(--suave);font-weight:400">{{ formatear_cuit(f.c.cuit) }}</span></td></tr>
-      {% for tipo in ['ventas', 'compras'] %}
+      {% for r in f.renglones %}
       <tr>
-        <td></td><td class="tipo">{{ tipo }}</td>
-        {% for celda in f.celdas[tipo] %}<td class="c {{ celda.clase }}" data-tip="{{ celda.tip }}">{{ celda.texto }}</td>{% endfor %}
+        <td></td><td class="tipo {{ 'manual-nombre' if r.fila_id }}">{{ r.nombre }}
+          {% if r.fila_id %}<form method="post" action="{{ url_for('quitar_fila', fila_id=r.fila_id) }}" style="display:inline" onsubmit="return confirm('¿Quitar la fila {{ r.nombre|e }}? Se borran sus marcas.')"><input type="hidden" name="csrf" value="{{ csrf() }}"><button class="quitar" title="Quitar fila">✕</button></form>{% endif %}
+        </td>
+        {% for celda in r.celdas %}
+          {% if r.fila_id %}
+          <td class="c manual {{ celda.clase }}" data-tip="{{ celda.tip }}" data-fila="{{ r.fila_id }}" data-periodo="{{ celda.periodo }}" role="button" tabindex="0"></td>
+          {% else %}
+          <td class="c {{ celda.clase }}" data-tip="{{ celda.tip }}">{{ celda.texto }}</td>
+          {% endif %}
+        {% endfor %}
       </tr>
       {% endfor %}
       <tr class="sep"><td colspan="14"></td></tr>
@@ -66,7 +86,37 @@
     </tbody>
   </table>
   </div>
+  <form class="agregar" method="post" action="{{ url_for('agregar_fila') }}">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    Agregar fila manual a
+    <select name="cuit">{% for f in filas %}<option value="{{ f.c.cuit }}">{{ f.c.razon_social[:40] }}</option>{% endfor %}</select>
+    <input type="text" name="nombre" placeholder="Banco Galicia" required maxlength="80">
+    <button type="submit">Agregar</button>
+  </form>
   <p class="nota">Se actualiza con <code>main.py verificar</code> y, mes a mes, después de cada carga automática.</p>
 </main>
+<script>
+  // Clic en una fila manual: se guarda en el servidor y se repinta el recuadro.
+  const csrf = document.querySelector('meta[name="csrf"]').content;
+  async function cambiar(td) {
+    if (td.classList.contains('guardando')) return;
+    td.classList.add('guardando');
+    try {
+      const datos = new URLSearchParams({ csrf, fila_id: td.dataset.fila, periodo: td.dataset.periodo });
+      const r = await fetch('{{ url_for("cambiar_manual") }}', { method: 'POST', body: datos, credentials: 'same-origin' });
+      if (!r.ok) throw new Error(await r.text());
+      const celda = await r.json();
+      td.className = 'c manual ' + celda.clase;
+      td.dataset.tip = celda.tip;
+    } catch (e) {
+      alert('No se pudo guardar: ' + e.message.slice(0, 200));
+      td.classList.remove('guardando');
+    }
+  }
+  document.querySelectorAll('td.manual').forEach(td => {
+    td.addEventListener('click', () => cambiar(td));
+    td.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); cambiar(td); } });
+  });
+</script>
 </body>
 </html>
