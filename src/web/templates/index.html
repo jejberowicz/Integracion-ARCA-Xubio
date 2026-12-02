@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carga ARCA → Xubio</title>
+<style>
+  :root { --fondo:#f6f7f9; --carta:#fff; --borde:#dde1e6; --texto:#1d232b; --suave:#5b6573;
+          --ok:#1f7a4d; --okf:#e5f4ec; --aviso:#8a5a00; --avisof:#fff4dc; --error:#a3262e; --errorf:#fde8e9; --acento:#2b59c3; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--fondo); color:var(--texto); }
+  header { padding:20px 24px 8px; }
+  h1 { margin:0; font-size:22px; }
+  header p { margin:4px 0 0; color:var(--suave); }
+  main { padding:8px 24px 40px; }
+  .mensaje { padding:10px 14px; border-radius:8px; margin:8px 0; }
+  .mensaje.ok { background:var(--okf); color:var(--ok); }
+  .mensaje.aviso { background:var(--avisof); color:var(--aviso); }
+  .mensaje.error { background:var(--errorf); color:var(--error); }
+  .carta { background:var(--carta); border:1px solid var(--borde); border-radius:10px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { padding:10px 12px; border-bottom:1px solid var(--borde); text-align:left; vertical-align:top; }
+  th { font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--suave); background:#fafbfc; }
+  tr.inactivo td { color:var(--suave); }
+  .cuit { font-variant-numeric:tabular-nums; color:var(--suave); font-size:13px; }
+  select, input[type=text], input[type=password], input[type=number] { font:inherit; padding:5px 8px; border:1px solid var(--borde); border-radius:6px; background:#fff; color:inherit; }
+  input[type=number] { width:84px; }
+  button { font:inherit; padding:6px 12px; border-radius:6px; border:1px solid var(--acento); background:var(--acento); color:#fff; cursor:pointer; }
+  button.secundario { background:#fff; color:var(--acento); }
+  button.peligro { background:#fff; color:var(--error); border-color:var(--error); }
+  .chip { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; margin:1px 2px 1px 0; }
+  .chip.ok { background:var(--okf); color:var(--ok); }
+  .chip.falta { background:var(--avisof); color:var(--aviso); }
+  .chip.error { background:var(--errorf); color:var(--error); }
+  .switch { display:inline-flex; gap:6px; align-items:center; }
+  details summary { cursor:pointer; color:var(--acento); font-size:13px; margin-top:6px; }
+  .grilla { display:grid; grid-template-columns:repeat(auto-fit, minmax(210px, 1fr)); gap:8px 12px; margin:10px 0; }
+  .grilla label { display:flex; flex-direction:column; font-size:12px; color:var(--suave); gap:3px; }
+  .nota { font-size:12px; color:var(--suave); }
+  .alta { padding:14px; margin-bottom:16px; display:flex; gap:8px; flex-wrap:wrap; align-items:end; }
+  .alta label { display:flex; flex-direction:column; font-size:12px; color:var(--suave); gap:3px; }
+  .acciones { display:flex; gap:6px; flex-wrap:wrap; }
+  @media (max-width: 900px) {
+    thead { display:none; }
+    tr, td { display:block; }
+    tr { border-bottom:2px solid var(--borde); }
+    td { border:none; padding:6px 12px; }
+    td[data-etiqueta]::before { content:attr(data-etiqueta); display:block; font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:var(--suave); }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Carga automática ARCA → Xubio</h1>
+  <p>{{ automatizados }} de {{ filas|length }} clientes con carga automática. Se cargan los meses cerrados, el día elegido de cada mes.</p>
+</header>
+<main>
+  {% for categoria, texto in get_flashed_messages(with_categories=true) %}
+    <div class="mensaje {{ categoria }}">{{ texto }}</div>
+  {% endfor %}
+
+  <form class="carta alta" method="post" action="{{ url_for('alta') }}">
+    <input type="hidden" name="csrf" value="{{ csrf() }}">
+    <label>CUIT <input type="text" name="cuit" placeholder="20-12345678-6" required></label>
+    <label>Razón social <input type="text" name="razon_social" required size="32"></label>
+    <button type="submit">Dar de alta</button>
+    <span class="nota">Entra sin automatizar, por Mis Comprobantes y con día {{ 10 }}.</span>
+  </form>
+
+  <div class="carta">
+  <table>
+    <thead>
+      <tr><th>Cliente</th><th>Ventas</th><th>Compras</th><th>Día</th><th>Estado</th><th></th></tr>
+    </thead>
+    <tbody>
+    {% for f in filas %}{% set c = f.c %}
+      <tr id="c{{ c.cuit }}" class="{{ '' if c.activo else 'inactivo' }}">
+        <td>
+          <form id="g{{ c.cuit }}" method="post" action="{{ url_for('guardar', cuit=c.cuit) }}">
+            <input type="hidden" name="csrf" value="{{ csrf() }}">
+          </form>
+          <strong>{{ c.razon_social }}</strong><br><span class="cuit">{{ formatear_cuit(c.cuit) }}</span>
+          <details>
+            <summary>Credenciales</summary>
+            <form method="post" action="{{ url_for('credenciales', cuit=c.cuit) }}">
+              <input type="hidden" name="csrf" value="{{ csrf() }}">
+              <div class="grilla">
+                <label>Usuario de Clave Fiscal (CUIT de la persona)
+                  <input type="text" name="clave_fiscal_usuario" placeholder="{{ c.clave_fiscal_usuario or 'sin cargar' }}"></label>
+                <label>Clave Fiscal {{ '(cargada)' if c.clave_fiscal_password else '' }}
+                  <input type="password" name="clave_fiscal_password" autocomplete="new-password" placeholder="{{ 'dejar vacío para no cambiar' if c.clave_fiscal_password else '' }}"></label>
+                <label>client_id de Xubio {{ '(cargado)' if c.xubio_client_id else '' }}
+                  <input type="text" name="xubio_client_id" autocomplete="off"></label>
+                <label>secret de Xubio {{ '(cargado)' if c.xubio_secret_id else '' }}
+                  <input type="password" name="xubio_secret" autocomplete="new-password"></label>
+                <label>ID del producto de Xubio
+                  <input type="text" name="producto_xubio_id" placeholder="{{ (c.config_xubio or {}).get('producto_default_id') or '' }}"></label>
+              </div>
+              <button type="submit" class="secundario">Guardar credenciales</button>
+              <span class="nota">Los campos vacíos no cambian lo que ya está. Se guardan cifradas y no se vuelven a mostrar.</span>
+            </form>
+          </details>
+        </td>
+          <td data-etiqueta="Ventas">
+            <label class="switch"><input type="checkbox" form="g{{ c.cuit }}" name="ventas" {{ 'checked' if c.activo }}> Automática</label><br>
+            <select form="g{{ c.cuit }}" name="fuente_ventas">
+              {% for valor, nombre in MEDIOS_VENTAS.items() %}
+                <option value="{{ valor }}" {{ 'selected' if c.fuente_ventas == valor }}>{{ nombre }}</option>
+              {% endfor %}
+            </select>
+          </td>
+          <td data-etiqueta="Compras">
+            <select form="g{{ c.cuit }}" name="fuente_compras">
+              {% for valor, nombre in MEDIOS_COMPRAS.items() %}
+                <option value="{{ valor }}" {{ 'selected' if c.fuente_compras == valor }}>{{ nombre }}</option>
+              {% endfor %}
+              {% if c.fuente_compras in COMPRAS_SOLO_LECTURA %}
+                <option value="{{ c.fuente_compras }}" selected>{{ COMPRAS_SOLO_LECTURA[c.fuente_compras] }}</option>
+              {% endif %}
+            </select>
+            <div class="nota">Desde el Libro IVA presentado: pendiente.</div>
+          </td>
+          <td data-etiqueta="Día del mes"><input type="number" form="g{{ c.cuit }}" name="dia" min="1" max="28" value="{{ c.dia_sincronizacion or '' }}" placeholder="diario"></td>
+          <td data-etiqueta="Estado">
+            {% if f.falta %}{% for x in f.falta %}<span class="chip falta">falta {{ x }}</span>{% endfor %}
+            {% else %}<span class="chip ok">configurado</span>{% endif %}
+            <div class="nota">
+              {% if f.log %}
+                Última corrida {{ f.log.inicio|fecha }}:
+                {% if f.log.ok %}<span class="chip ok">bien</span>{% else %}<span class="chip error" title="{{ f.log.detalle or '' }}">con errores</span>{% endif %}
+                {{ f.log.subidos }} ventas subidas{% if f.log.compras_subidas is not none %}, {{ f.log.compras_subidas }} compras{% endif %}
+              {% else %}Nunca corrió.{% endif %}
+              {% if c.last_sync %}<br>Última carga completa: {{ c.last_sync|fecha }}{% endif %}
+            </div>
+          </td>
+          <td class="acciones">
+            <button type="submit" form="g{{ c.cuit }}">Guardar</button>
+            {% if c.activo %}
+            <form method="post" action="{{ url_for('baja', cuit=c.cuit) }}" onsubmit="return confirm('¿Sacar a {{ c.razon_social|e }} de la carga automática? No se borra nada.')">
+              <input type="hidden" name="csrf" value="{{ csrf() }}">
+              <button type="submit" class="peligro">Dar de baja</button>
+            </form>
+            {% endif %}
+          </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</main>
+</body>
+</html>

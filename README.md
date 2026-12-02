@@ -377,6 +377,55 @@ acordarse.
 **WSFEv1 no lee los comprobantes hechos desde Comprobantes en Línea.** Ver la
 sección siguiente: es una limitación de AFIP, no del programa.
 
+## Docker: panel web y carga automática
+
+Es la forma recomendada de dejarlo andando. Levanta dos contenedores con la
+misma imagen y la misma base (`data/clientes.db`):
+
+| Servicio | Qué hace |
+|---|---|
+| `web` | Panel en http://localhost:8080 para decidir qué CUIT se automatizan |
+| `programador` | Todos los días a las `PROGRAMADOR_HORA` corre la carga de los clientes a los que les toca |
+
+```bash
+cp .env.example .env          # completar FERNET_KEY, WEB_PASSWORD y WEB_SECRET
+docker compose up -d --build
+docker compose logs -f programador
+```
+
+**El panel.** Por cada cliente se elige:
+
+- **Ventas:** automáticas sí/no y el medio (Mis Comprobantes; el web service
+  queda para el futuro).
+- **Compras:** no se cargan, o las importa Xubio desde Portal IVA. Desde el
+  Libro IVA presentado, cuando esté implementado.
+- **Día del mes:** con 10, el 10 de cada mes se carga el mes anterior entero.
+- **Credenciales:** Clave Fiscal, Xubio y producto. Se guardan cifradas y la
+  página nunca las vuelve a mostrar; los campos vacíos no borran nada.
+- **Alta y baja.** Un alta entra sin automatizar. Una baja solo saca al
+  cliente de la carga automática: no borra comprobantes ni bitácora.
+
+También muestra qué le falta a cada uno y cómo salió su última corrida.
+
+**El programador** sigue las mismas reglas que el DAG de Airflow: reintenta la
+descarga, **nunca** la subida a Xubio, y no insiste con lo que necesita una
+persona (captcha, 2FA, un trámite en ARCA). Si un cliente falla, al día
+siguiente vuelve a estar en la lista. `python scripts/programador.py --ahora`
+hace una pasada y sale.
+
+**Un solo programador a la vez.** Si se usa Docker, apagar el Airflow de la
+máquina (`scripts/airflow.sh`): los dos correrían la misma carga.
+
+**Seguridad.** El panel pide usuario y contraseña (`WEB_USUARIO`,
+`WEB_PASSWORD`) y no arranca sin contraseña. El puerto se publica solo en
+`127.0.0.1`: para abrirlo a la red del estudio, cambiar `ports` a
+`"8080:8080"` en `docker-compose.yml`. **No exponerlo a internet** sin HTTPS
+adelante: maneja datos alcanzados por el secreto profesional.
+
+Dentro de Docker el navegador corre sin pantalla: si ARCA pide captcha o
+segundo factor, hay que resolverlo una vez fuera de Docker con
+`python main.py scrapear --cuit ... --headed`.
+
 ## Corrida automatizada (Airflow)
 
 El objetivo es que no haya nada que tipear ni que ejecutar a mano.

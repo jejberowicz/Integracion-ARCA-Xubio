@@ -26,6 +26,9 @@ src/afip/
 src/xubio/client.py       OAuth2, HTTP, maestros, alta de comprobantes
 src/xubio/mapeo.py        traducción AFIP -> Xubio (todo el esquema vive acá)
 src/sync.py               orquestador
+src/web/                  panel web (Flask): qué se automatiza y por qué medio
+scripts/programador.py    carga diaria dentro de Docker (reemplaza a Airflow ahí)
+Dockerfile, docker-compose.yml   servicios web + programador
 airflow/dags/             DAG diario, una rama por cliente
 scripts/airflow.sh        instalar / iniciar / probar Airflow
 ```
@@ -252,6 +255,16 @@ representa a otras tres que **no están** en la planilla. Conviene correr
 ---
 
 ## Orquestación
+
+**Docker** (`docker compose up -d`) es la forma recomendada: un panel web
+(`src/web/app.py`) y un programador (`scripts/programador.py`) que todos los
+días corre `clientes-hoy` y la carga de cada uno, con las mismas reglas que el
+DAG (se reintenta la descarga, nunca la subida). El panel es solo otra cara de
+la base: "Ventas automáticas" es `clientes_afip.activo`, el medio de compras
+es `fuente_compras`. No ofrece compras por Recibidos (ver Portal IVA), nunca
+muestra secretos y la baja no borra nada. Detalles en el README.
+
+Airflow sigue funcionando para quien lo tenga instalado:
 
 El cron (`scripts/sincronizar.sh`) fue reemplazado por Airflow. El pipeline no
 cambió: el DAG llama a `main.py` por subprocess, igual que hacía el shell.

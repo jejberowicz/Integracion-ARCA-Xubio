@@ -1,0 +1,157 @@
+"""Panel web: decide qué se automatiza y por qué medio, sin mostrar secretos."""
+import re
+
+import pytest
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from src import config
+from src.database.models import Base, Cliente, FuenteCompras, FuenteVentas, LogSync
+from src.security import crypto
+from src.web.app import create_app
+
+
+@pytest.fixture
+def fabrica(monkeypatch):
+    monkeypatch.setattr(config, "FERNET_KEY", crypto.generar_clave())
+    motor = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(motor)
+    fabrica = sessionmaker(bind=motor, expire_on_commit=False)
+    with fabrica() as s:
+        s.add(Cliente(cuit="30712345671", razon_social="ACME SA", activo=False, config_xubio={}))
+        s.commit()
+    return fabrica
+
+
+@pytest.fixture
+def web(fabrica, monkeypatch):
+    monkeypatch.delenv("WEB_PASSWORD", raising=False)
+    app = create_app(session_factory=fabrica, testing=True)
+    return app.test_client()
+
+
+def _csrf(web) -> str:
+    return re.search(r'name="csrf" value="([0-9a-f]+)"', web.get("/").get_data(as_text=True)).group(1)
+
+
+def _cliente(fabrica, cuit="30712345671") -> Cliente:
+    with fabrica() as s:
+        return s.scalar(select(Cliente).where(Cliente.cuit == cuit))
+
+
+def test_lista_los_clientes(web):
+    html = web.get("/").get_data(as_text=True)
+    assert "ACME SA" in html and "30-71234567-1" in html
+
+
+def test_activa_ventas_y_elige_medios(web, fabrica):
+    r = web.post("/cliente/30712345671", data={
+        "csrf": _csrf(web), "ventas": "on", "fuente_ventas": "mis_comprobantes",
+        "fuente_compras": "portal_iva_xubio", "dia": "10",
+    })
+    assert r.status_code == 302
+    c = _cliente(fabrica)
+    assert c.activo and c.fuente_compras == FuenteCompras.PORTAL_IVA_XUBIO and c.dia_sincronizacion == 10
+
+
+def test_avisa_lo_que_falta_al_activar(web):
+    r = web.post("/cliente/30712345671", data={
+        "csrf": _csrf(web), "ventas": "on", "fuente_ventas": "mis_comprobantes",
+        "fuente_compras": "ninguna", "dia": "10",
+    }, follow_redirects=True)
+    assert "le falta Clave Fiscal" in r.get_data(as_text=True)
+
+
+def test_no_deja_elegir_recibidos_para_compras(web, fabrica):
+    web.post("/cliente/30712345671", data={
+        "csrf": _csrf(web), "fuente_ventas": "mis_comprobantes",
+        "fuente_compras": "mis_comprobantes", "dia": "10",
+    })
+    assert _cliente(fabrica).fuente_compras == FuenteCompras.NINGUNA
+
+
+def test_dia_fuera_de_rango_no_se_guarda(web, fabrica):
+    web.post("/cliente/30712345671", data={
+        "csrf": _csrf(web), "fuente_ventas": "mis_comprobantes", "fuente_compras": "ninguna", "dia": "31",
+    })
+    assert _cliente(fabrica).dia_sincronizacion is None
+
+
+def test_sin_token_csrf_se_rechaza(web, fabrica):
+    web.get("/")
+    r = web.post("/cliente/30712345671", data={"ventas": "on", "fuente_ventas": "mis_comprobantes"})
+    assert r.status_code == 400
+    assert not _cliente(fabrica).activo
+
+
+def test_credenciales_se_guardan_cifradas_y_no_se_muestran(web, fabrica):
+    web.post("/cliente/30712345671/credenciales", data={
+        "csrf": _csrf(web), "clave_fiscal_usuario": "20123456786",
+        "clave_fiscal_password": "secreta-123", "xubio_client_id": "123456",
+        "xubio_secret": "otro-secreto", "producto_xubio_id": "1000001",
+    })
+    c = _cliente(fabrica)
+    assert c.clave_fiscal_usuario == "20123456786"
+    assert crypto.descifrar(c.clave_fiscal_password) == "secreta-123"
+    assert crypto.descifrar(c.xubio_secret_id) == "otro-secreto"
+    assert c.config_xubio["producto_default_id"] == "1000001"
+    html = web.get("/").get_data(as_text=True)
+    assert "secreta-123" not in html and "otro-secreto" not in html
+    assert c.clave_fiscal_password not in html
+
+
+def test_campos_vacios_no_borran_credenciales(web, fabrica):
+    web.post("/cliente/30712345671/credenciales", data={"csrf": _csrf(web), "clave_fiscal_password": "x1"})
+    antes = _cliente(fabrica).clave_fiscal_password
+    web.post("/cliente/30712345671/credenciales", data={"csrf": _csrf(web), "clave_fiscal_password": ""})
+    assert _cliente(fabrica).clave_fiscal_password == antes
+
+
+def test_usuario_de_clave_fiscal_no_puede_ser_empresa(web, fabrica):
+    web.post("/cliente/30712345671/credenciales", data={
+        "csrf": _csrf(web), "clave_fiscal_usuario": "30712345671",
+    })
+    assert _cliente(fabrica).clave_fiscal_usuario is None
+
+
+def test_alta_entra_sin_automatizar_por_mis_comprobantes(web, fabrica):
+    web.post("/alta", data={"csrf": _csrf(web), "cuit": "20-12345678-6", "razon_social": "PEREZ JUAN"})
+    c = _cliente(fabrica, "20123456786")
+    assert c.fuente_ventas == FuenteVentas.MIS_COMPROBANTES
+    assert not c.activo and c.dia_sincronizacion == 10
+    assert c.clave_fiscal_usuario == "20123456786"
+
+
+def test_alta_rechaza_cuit_invalido_y_repetido(web, fabrica):
+    web.post("/alta", data={"csrf": _csrf(web), "cuit": "20123456780", "razon_social": "X"})
+    web.post("/alta", data={"csrf": _csrf(web), "cuit": "30712345671", "razon_social": "OTRA"})
+    with fabrica() as s:
+        assert s.query(Cliente).count() == 1
+
+
+def test_baja_no_borra_nada(web, fabrica):
+    with fabrica() as s:
+        c = s.scalar(select(Cliente))
+        c.activo = True
+        s.add(LogSync(cliente_id=c.id, ok=True))
+        s.commit()
+    web.post("/cliente/30712345671/baja", data={"csrf": _csrf(web)})
+    with fabrica() as s:
+        assert s.query(Cliente).count() == 1 and s.query(LogSync).count() == 1
+    assert not _cliente(fabrica).activo
+
+
+def test_pide_usuario_y_contrasena(fabrica, monkeypatch):
+    monkeypatch.setenv("WEB_PASSWORD", "clave-del-panel")
+    monkeypatch.setenv("WEB_USUARIO", "estudio")
+    web = create_app(session_factory=fabrica, testing=True).test_client()
+    assert web.get("/").status_code == 401
+    assert web.get("/", auth=("estudio", "mala")).status_code == 401
+    assert web.get("/", auth=("estudio", "clave-del-panel")).status_code == 200
+
+
+def test_sin_contrasena_no_arranca(fabrica, monkeypatch):
+    monkeypatch.delenv("WEB_PASSWORD", raising=False)
+    with pytest.raises(RuntimeError, match="WEB_PASSWORD"):
+        create_app(session_factory=fabrica)
