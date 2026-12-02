@@ -239,6 +239,53 @@ def _cargas(s: Session, anio: int) -> dict[tuple[int, str, str], Carga]:
     return resultado
 
 
+def _aplicar_credenciales(cliente: Cliente, form) -> tuple[str | None, list[str]]:
+    """Valida y aplica los campos de credenciales que vengan con algo escrito.
+
+    Devuelve (error, cambios). Con error no se aplica nada. Los campos vacíos
+    no tocan lo que ya está cargado.
+    """
+    sin_espacios = lambda v: "".join((v or "").split())  # noqa: E731 - se pegan con espacios o saltos
+    usuario_cf = normalizar_cuit(form.get("clave_fiscal_usuario") or "")
+    clave = form.get("clave_fiscal_password") or ""
+    xubio_id = sin_espacios(form.get("xubio_client_id"))
+    xubio_secret = sin_espacios(form.get("xubio_secret"))
+    producto = sin_espacios(form.get("producto_xubio_id"))
+
+    if usuario_cf:
+        if not cuit_valido(usuario_cf):
+            return f"el usuario de Clave Fiscal {usuario_cf} no es un CUIT válido.", []
+        if not es_persona_fisica(usuario_cf):
+            return ("el usuario de Clave Fiscal tiene que ser el CUIT de una persona "
+                    "física (el representante), no el de una empresa."), []
+    if producto and not producto.isdigit():
+        return "el producto de Xubio es un número (su ID interno, no el SKU).", []
+    if xubio_id and not xubio_id.isdigit():
+        return "el client_id de Xubio son solo dígitos: revisá que se haya copiado entero.", []
+
+    cambios = []
+    if usuario_cf:
+        cliente.clave_fiscal_usuario = usuario_cf
+        cambios.append("usuario de Clave Fiscal")
+    if clave:
+        cliente.clave_fiscal_password = crypto.cifrar(clave)
+        if not cliente.clave_fiscal_usuario and es_persona_fisica(cliente.cuit):
+            cliente.clave_fiscal_usuario = cliente.cuit
+        cambios.append("Clave Fiscal")
+    if xubio_id:
+        cliente.xubio_client_id = xubio_id
+        cambios.append("client_id de Xubio")
+    if xubio_secret:
+        cliente.xubio_secret_id = crypto.cifrar(xubio_secret)
+        cambios.append("secret de Xubio")
+    if producto:
+        conf = dict(cliente.config_xubio or {})
+        conf["producto_default_id"] = producto
+        cliente.config_xubio = conf
+        cambios.append("producto de Xubio")
+    return None, cambios
+
+
 def _cerrado(anio: int, mes: int, hoy: dt.date) -> bool:
     return (dt.date(anio, mes, 1) + dt.timedelta(days=32)).replace(day=1) <= hoy
 
@@ -459,6 +506,10 @@ def create_app(session_factory: Callable[[], Session] | None = None, testing: bo
                 cliente.key_path = cliente.key_path or f"{cliente.cuit}.key"
                 cliente.crt_path = cliente.crt_path or f"{cliente.cuit}.crt"
 
+            error, cambios_cred = _aplicar_credenciales(cliente, request.form)
+            if error:
+                s.rollback()
+                return _error(f"{cliente.razon_social}: no se guardó nada, {error}")
             cliente.activo = ventas
             cliente.fuente_ventas = fuente_ventas
             cliente.fuente_compras = fuente_compras
@@ -466,54 +517,21 @@ def create_app(session_factory: Callable[[], Session] | None = None, testing: bo
             s.commit()
 
             aviso = ""
+            if cambios_cred:
+                aviso = f" Credenciales: {', '.join(cambios_cred)}."
             if ventas and (falta := faltantes(cliente)):
-                aviso = f" Ojo: le falta {', '.join(falta)}; la carga va a avisar hasta que se complete."
-            flash(f"{cliente.razon_social}: guardado.{aviso}", "aviso" if aviso else "ok")
+                aviso += f" Ojo: le falta {', '.join(falta)}; la carga va a avisar hasta que se complete."
+            flash(f"{cliente.razon_social}: guardado.{aviso}", "aviso" if "Ojo" in aviso else "ok")
         return redirect(url_for("index") + f"#c{cuit}")
 
     @app.post("/cliente/<cuit>/credenciales")
     def credenciales(cuit: str):
+        """Solo credenciales (lo usa también el formulario único de la tarjeta)."""
         with session_factory() as s:
             cliente = _cliente_o_404(s, cuit)
-            usuario_cf = normalizar_cuit(request.form.get("clave_fiscal_usuario") or "")
-            clave = request.form.get("clave_fiscal_password") or ""
-            xubio_id = (request.form.get("xubio_client_id") or "").strip()
-            xubio_secret = request.form.get("xubio_secret") or ""
-            producto = (request.form.get("producto_xubio_id") or "").strip()
-
-            if usuario_cf:
-                if not cuit_valido(usuario_cf):
-                    return _error(f"El usuario de Clave Fiscal {usuario_cf} no es un CUIT válido.")
-                if not es_persona_fisica(usuario_cf):
-                    return _error(
-                        "El usuario de Clave Fiscal tiene que ser el CUIT de una persona "
-                        "física (el representante), no el de una empresa."
-                    )
-            if producto and not producto.isdigit():
-                return _error("El producto de Xubio es un número (su ID).")
-            if xubio_id and not xubio_id.isdigit():
-                return _error("El client_id de Xubio son solo dígitos.")
-
-            cambios = []
-            if usuario_cf:
-                cliente.clave_fiscal_usuario = usuario_cf
-                cambios.append("usuario de Clave Fiscal")
-            if clave:
-                cliente.clave_fiscal_password = crypto.cifrar(clave)
-                if not cliente.clave_fiscal_usuario and es_persona_fisica(cliente.cuit):
-                    cliente.clave_fiscal_usuario = cliente.cuit
-                cambios.append("Clave Fiscal")
-            if xubio_id:
-                cliente.xubio_client_id = xubio_id
-                cambios.append("client_id de Xubio")
-            if xubio_secret:
-                cliente.xubio_secret_id = crypto.cifrar(xubio_secret)
-                cambios.append("secret de Xubio")
-            if producto:
-                conf = dict(cliente.config_xubio or {})
-                conf["producto_default_id"] = producto
-                cliente.config_xubio = conf
-                cambios.append("producto de Xubio")
+            error, cambios = _aplicar_credenciales(cliente, request.form)
+            if error:
+                return _error(f"{cliente.razon_social}: {error}")
             s.commit()
             flash(
                 f"{cliente.razon_social}: "

@@ -244,3 +244,24 @@ def test_clic_en_fila_manual(web, fabrica):
     assert r.get_json()["clase"] == "rojo"
     with fabrica() as s:
         assert s.query(EstadoManual).count() == 0
+
+
+def test_un_solo_guardar_guarda_configuracion_y_credenciales(web, fabrica):
+    r = web.post("/cliente/30712345671", data={
+        "csrf": _csrf(web), "ventas": "on", "fuente_ventas": "mis_comprobantes",
+        "fuente_compras": "ninguna", "dia": "10",
+        "xubio_client_id": " 1234 5678 ", "xubio_secret": "secreto-x",
+    }, follow_redirects=True)
+    c = _cliente(fabrica)
+    assert c.activo and c.xubio_client_id == "12345678"
+    assert crypto.descifrar(c.xubio_secret_id) == "secreto-x"
+    assert "client_id de Xubio, secret de Xubio" in r.get_data(as_text=True)
+
+
+def test_credencial_invalida_no_guarda_nada(web, fabrica):
+    r = web.post("/cliente/30712345671", data={
+        "csrf": _csrf(web), "ventas": "on", "fuente_ventas": "mis_comprobantes",
+        "fuente_compras": "ninguna", "dia": "10", "xubio_client_id": "abc",
+    }, follow_redirects=True)
+    assert "no se guardó nada" in r.get_data(as_text=True)
+    assert not _cliente(fabrica).activo

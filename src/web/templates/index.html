@@ -140,26 +140,23 @@
     </div>
 
     <details class="credenciales">
-      <summary>Credenciales</summary>
-      <form method="post" action="{{ url_for('credenciales', cuit=c.cuit) }}">
-        <input type="hidden" name="csrf" value="{{ csrf() }}">
-        <div class="grilla">
-          <label class="campo">Usuario de Clave Fiscal (CUIT de la persona)
-            <input type="text" name="clave_fiscal_usuario" placeholder="{{ c.clave_fiscal_usuario or 'sin cargar' }}"></label>
-          <label class="campo">Clave Fiscal {{ '· cargada' if c.clave_fiscal_password else '' }}
-            <input type="password" name="clave_fiscal_password" autocomplete="new-password" placeholder="{{ 'dejar vacío para no cambiar' if c.clave_fiscal_password else '' }}"></label>
-          <label class="campo">client_id de Xubio {{ '· cargado' if c.xubio_client_id else '' }}
-            <input type="text" name="xubio_client_id" autocomplete="off"></label>
-          <label class="campo">secret de Xubio {{ '· cargado' if c.xubio_secret_id else '' }}
-            <input type="password" name="xubio_secret" autocomplete="new-password"></label>
-          <label class="campo">ID del producto de Xubio
-            <input type="text" name="producto_xubio_id" placeholder="{{ (c.config_xubio or {}).get('producto_default_id') or '' }}"></label>
-        </div>
-        <div class="pie-credenciales">
-          <button type="submit" class="secundario">Guardar credenciales</button>
-          <span class="nota">Los campos vacíos no cambian lo que ya está. Se guardan cifradas y no se vuelven a mostrar.</span>
-        </div>
-      </form>
+      <summary>Credenciales {% if c.xubio_client_id and c.xubio_secret_id %}· Xubio cargado{% else %}· falta Xubio{% endif %}</summary>
+      <div class="grilla">
+        <label class="campo">Usuario de Clave Fiscal (CUIT de la persona)
+          <input type="text" form="g{{ c.cuit }}" name="clave_fiscal_usuario" placeholder="{{ c.clave_fiscal_usuario or 'sin cargar' }}"></label>
+        <label class="campo">Clave Fiscal {{ '· cargada' if c.clave_fiscal_password else '' }}
+          <input type="password" form="g{{ c.cuit }}" name="clave_fiscal_password" autocomplete="new-password" placeholder="{{ 'dejar vacío para no cambiar' if c.clave_fiscal_password else '' }}"></label>
+        <label class="campo">client_id de Xubio {{ '· cargado' if c.xubio_client_id else '' }}
+          <input type="text" form="g{{ c.cuit }}" name="xubio_client_id" autocomplete="off"></label>
+        <label class="campo">secret de Xubio {{ '· cargado' if c.xubio_secret_id else '' }}
+          <input type="password" form="g{{ c.cuit }}" name="xubio_secret" autocomplete="new-password"></label>
+        <label class="campo">ID del producto de Xubio (opcional)
+          <input type="text" form="g{{ c.cuit }}" name="producto_xubio_id" placeholder="{{ (c.config_xubio or {}).get('producto_default_id') or 'lo deduzco yo' }}"></label>
+      </div>
+      <div class="pie-credenciales">
+        <button type="submit" form="g{{ c.cuit }}">Guardar</button>
+        <span class="nota">Es el mismo Guardar de arriba: guarda todo junto. Los campos vacíos no cambian lo que ya está; se guardan cifradas y no se vuelven a mostrar.</span>
+      </div>
     </details>
   </section>
 {% endfor %}
