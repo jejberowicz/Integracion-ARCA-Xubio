@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf" content="{{ csrf() }}">
+<title>{% block titulo %}Carga ARCA → Xubio{% endblock %}</title>
+<style>
+  :root {
+    --tinta:#141c2e; --tinta-2:#1f2a44; --tinta-3:#2c3a5c;
+    --fondo:#f3f5f9; --carta:#ffffff; --borde:#e2e6ee; --borde-fuerte:#cfd5e1;
+    --texto:#17202f; --suave:#5a6478; --tenue:#8a93a6;
+    --acento:#3b6ef5; --acento-suave:#e8eefe;
+    --ok:#1d7a4c; --okf:#e3f5eb; --aviso:#8a5a00; --avisof:#fff3d6; --error:#b4232f; --errorf:#fde6e8;
+    --verde:#7fcf5c; --amarillo:#f6c443; --rojo:#e5626a; --gris:#e6e9ef; --neutro:#ffffff;
+    --radio:12px; --sombra:0 1px 2px #1420360d, 0 4px 16px #1420360f;
+  }
+  * { box-sizing:border-box; }
+  html { scroll-padding-top:80px; }
+  body { margin:0; font:14.5px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--fondo); color:var(--texto); }
+  a { color:var(--acento); }
+
+  /* --- barra de navegación --- */
+  .barra { position:sticky; top:0; z-index:50; background:linear-gradient(180deg, var(--tinta), var(--tinta-2)); color:#fff;
+           box-shadow:0 2px 12px #0b122040; }
+  .barra-adentro { max-width:1480px; margin:0 auto; padding:0 24px; height:62px; display:flex; align-items:center; gap:28px; }
+  .marca { display:flex; align-items:center; gap:10px; color:#fff; text-decoration:none; font-weight:700; letter-spacing:.01em; white-space:nowrap; }
+  .marca-logo { width:30px; height:30px; border-radius:8px; display:grid; place-items:center;
+                background:linear-gradient(135deg, #5b8cff, #3b6ef5 55%, #2a4fc4); box-shadow:inset 0 1px 0 #ffffff40; }
+  .marca-logo svg { width:17px; height:17px; }
+  .marca small { display:block; font-weight:400; font-size:11px; color:#aab6d3; letter-spacing:.02em; margin-top:-2px; }
+  .pestanias { display:flex; gap:4px; height:100%; }
+  .pestania { display:flex; align-items:center; gap:8px; padding:0 16px; color:#c3cce0; text-decoration:none; font-weight:600;
+              border-bottom:3px solid transparent; border-top:3px solid transparent; transition:color .15s, background .15s; }
+  .pestania svg { width:17px; height:17px; opacity:.85; }
+  .pestania:hover { color:#fff; background:#ffffff0d; }
+  .pestania.activa { color:#fff; border-bottom-color:#6f96ff; background:#ffffff12; }
+  .barra-derecha { margin-left:auto; display:flex; align-items:center; gap:10px; color:#aab6d3; font-size:13px; white-space:nowrap; }
+  .avatar { width:28px; height:28px; border-radius:50%; background:var(--tinta-3); display:grid; place-items:center; color:#dfe6f7; font-weight:700; font-size:12px; text-transform:uppercase; }
+
+  /* --- página --- */
+  .pagina { max-width:1480px; margin:0 auto; padding:26px 24px 56px; }
+  .encabezado { display:flex; flex-wrap:wrap; align-items:flex-end; gap:16px 24px; margin-bottom:20px; }
+  .encabezado h1 { margin:0; font-size:24px; letter-spacing:-.01em; }
+  .encabezado p { margin:4px 0 0; color:var(--suave); }
+  .encabezado .derecha { margin-left:auto; display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  .kpis { display:flex; gap:10px; flex-wrap:wrap; }
+  .kpi { background:var(--carta); border:1px solid var(--borde); border-radius:10px; padding:8px 14px; box-shadow:var(--sombra); min-width:110px; }
+  .kpi b { display:block; font-size:20px; line-height:1.1; font-variant-numeric:tabular-nums; }
+  .kpi span { font-size:12px; color:var(--suave); }
+  .carta { background:var(--carta); border:1px solid var(--borde); border-radius:var(--radio); box-shadow:var(--sombra); }
+
+  .mensaje { padding:10px 14px; border-radius:10px; margin:0 0 12px; border:1px solid transparent; }
+  .mensaje.ok { background:var(--okf); color:var(--ok); border-color:#bfe6cf; }
+  .mensaje.aviso { background:var(--avisof); color:var(--aviso); border-color:#f3dda0; }
+  .mensaje.error { background:var(--errorf); color:var(--error); border-color:#f5c2c7; }
+
+  select, input[type=text], input[type=password], input[type=number], input[type=search] {
+    font:inherit; padding:7px 10px; border:1px solid var(--borde-fuerte); border-radius:8px; background:#fff; color:inherit; }
+  select:focus, input:focus { outline:none; border-color:var(--acento); box-shadow:0 0 0 3px var(--acento-suave); }
+  button, .boton { font:inherit; font-weight:600; padding:7px 14px; border-radius:8px; border:1px solid var(--acento); background:var(--acento);
+           color:#fff; cursor:pointer; text-decoration:none; display:inline-flex; align-items:center; gap:6px; }
+  button:hover, .boton:hover { filter:brightness(1.07); }
+  button.secundario, .boton.secundario { background:#fff; color:var(--acento); border-color:var(--borde-fuerte); }
+  button.peligro { background:#fff; color:var(--error); border-color:#efc1c6; }
+  .buscador { position:relative; }
+  .buscador input { padding-left:32px; width:240px; }
+  .buscador svg { position:absolute; left:10px; top:50%; transform:translateY(-50%); width:15px; height:15px; color:var(--tenue); }
+  .nota { font-size:12.5px; color:var(--suave); }
+  .oculto { display:none !important; }
+  @media (max-width: 720px) {
+    .barra-adentro { gap:12px; padding:0 14px; }
+    .marca small, .barra-derecha span.usuario { display:none; }
+    .pestania { padding:0 10px; }
+    .pestania span { display:none; }
+    .pagina { padding:18px 14px 40px; }
+    .buscador input { width:100%; }
+  }
+  {% block estilos %}{% endblock %}
+</style>
+</head>
+<body>
+<nav class="barra">
+  <div class="barra-adentro">
+    <a class="marca" href="{{ url_for('index') }}">
+      <span class="marca-logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h12M12 6l6 6-6 6"/></svg></span>
+      <span>Carga ARCA → Xubio<small>Estudio contable</small></span>
+    </a>
+    <div class="pestanias">
+      <a class="pestania {{ 'activa' if seccion == 'monitoreo' }}" href="{{ url_for('monitoreo') }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>Monitoreo</span></a>
+      <a class="pestania {{ 'activa' if seccion == 'configuracion' }}" href="{{ url_for('index') }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg>
+        <span>Configuración</span></a>
+    </div>
+    <div class="barra-derecha">
+      <span class="usuario">{{ usuario_web }}</span><span class="avatar">{{ usuario_web[:1] }}</span>
+    </div>
+  </div>
+</nav>
+<div class="pagina">
+  {% for categoria, texto in get_flashed_messages(with_categories=true) %}
+    <div class="mensaje {{ categoria }}">{{ texto }}</div>
+  {% endfor %}
+  {% block contenido %}{% endblock %}
+</div>
+<script>
+  // Buscador de clientes: filtra los bloques con data-buscar.
+  document.querySelectorAll('[data-filtro]').forEach(entrada => {
+    entrada.addEventListener('input', () => {
+      const q = entrada.value.trim().toLowerCase().replace(/[-\s]/g, '');
+      document.querySelectorAll('[data-buscar]').forEach(el => {
+        el.classList.toggle('oculto', q && !el.dataset.buscar.includes(q));
+      });
+    });
+  });
+</script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

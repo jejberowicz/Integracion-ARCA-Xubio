@@ -1,75 +1,101 @@
-<!doctype html>
-<html lang="es">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="csrf" content="{{ csrf() }}">
-<title>Monitoreo {{ anio }}</title>
-<style>
-  :root { --fondo:#f6f7f9; --carta:#fff; --borde:#dde1e6; --texto:#1d232b; --suave:#5b6573; --acento:#2b59c3;
-          --verde:#8fd16a; --amarillo:#f5c84c; --rojo:#e86a6a; --gris:#e9ecef; --neutro:#ffffff; }
-  * { box-sizing:border-box; }
-  body { margin:0; font:14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--fondo); color:var(--texto); }
-  header { padding:20px 24px 4px; display:flex; flex-wrap:wrap; gap:12px; align-items:baseline; }
-  h1 { margin:0; font-size:22px; }
-  nav a { color:var(--acento); margin-right:14px; text-decoration:none; }
-  .sub { color:var(--suave); width:100%; margin:0; }
-  main { padding:8px 24px 40px; }
-  .leyenda { display:flex; flex-wrap:wrap; gap:14px; margin:8px 0 16px; color:var(--suave); font-size:13px; }
-  .leyenda span::before { content:""; display:inline-block; width:14px; height:14px; border-radius:3px; margin-right:6px; vertical-align:-2px; border:1px solid #0001; background:var(--c); }
-  .envoltura { overflow-x:auto; background:var(--carta); border:1px solid var(--borde); border-radius:10px; }
-  table { border-collapse:separate; border-spacing:3px; min-width:860px; width:100%; padding:6px; }
-  th { font-weight:600; font-size:12px; color:var(--suave); text-align:center; padding:4px; }
-  th.cliente, td.cliente { text-align:left; white-space:nowrap; }
-  td.cliente { font-weight:600; padding:6px 8px 0; font-size:13px; }
-  td.tipo { color:var(--suave); font-size:12px; padding:0 8px; white-space:nowrap; }
-  tr.sep td { height:6px; }
-  td.c { height:30px; min-width:52px; border-radius:4px; text-align:center; font-size:12px; font-weight:600; color:#1d232b; position:relative; cursor:default; border:1px solid #0000000d; }
+{% extends "base.html" %}
+{% block titulo %}Monitoreo {{ anio }} · Carga ARCA → Xubio{% endblock %}
+
+{% block estilos %}
+  .selector-anio { display:inline-flex; align-items:center; border:1px solid var(--borde-fuerte); border-radius:8px; background:#fff; overflow:hidden; }
+  .selector-anio a { padding:6px 12px; text-decoration:none; color:var(--suave); font-weight:600; }
+  .selector-anio a:hover { background:var(--acento-suave); color:var(--acento); }
+  .selector-anio b { padding:6px 14px; border-left:1px solid var(--borde); border-right:1px solid var(--borde); font-variant-numeric:tabular-nums; }
+
+  .barra-herramientas { display:flex; gap:16px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+  .leyenda { display:flex; flex-wrap:wrap; gap:6px 16px; color:var(--suave); font-size:12.5px; }
+  .leyenda span::before { content:""; display:inline-block; width:13px; height:13px; border-radius:4px; margin-right:6px; vertical-align:-2px; border:1px solid #0000001a; background:var(--c); }
+  .barra-herramientas .buscador { margin-left:auto; }
+
+  .envoltura { overflow:auto; max-height:calc(100vh - 250px); }
+  table.grilla { border-collapse:separate; border-spacing:4px 3px; min-width:980px; width:100%; padding:2px 10px 10px; }
+  table.grilla thead th { position:sticky; top:0; z-index:5; background:var(--carta); padding:10px 4px 8px; font-size:11.5px; font-weight:700;
+                          text-transform:uppercase; letter-spacing:.04em; color:var(--tenue); text-align:center; border-bottom:1px solid var(--borde); }
+  table.grilla thead th.mes-actual { color:var(--acento); }
+  table.grilla thead th.izq { text-align:left; }
+  td.cliente { text-align:left; padding:14px 6px 2px; font-weight:700; font-size:13.5px; white-space:nowrap; }
+  td.cliente .cuit { color:var(--tenue); font-weight:400; margin-left:6px; font-variant-numeric:tabular-nums; }
+  td.tipo { color:var(--suave); font-size:12.5px; padding:0 10px 0 18px; white-space:nowrap; width:1%; }
+  td.tipo.manual-nombre { font-style:italic; color:var(--texto); }
+  tbody.bloque + tbody.bloque td.cliente { border-top:1px solid var(--borde); }
+
+  td.c { height:30px; min-width:58px; border-radius:6px; text-align:center; font-size:12px; font-weight:700; color:#17202f;
+         position:relative; cursor:default; border:1px solid #0000000f; font-variant-numeric:tabular-nums; transition:transform .08s; }
+  td.c:hover { transform:scale(1.06); z-index:20; }
   .verde { background:var(--verde); } .amarillo { background:var(--amarillo); } .rojo { background:var(--rojo); color:#fff; }
-  .gris { background:var(--gris); } .neutro { background:var(--neutro); border:1px dashed var(--borde); }
-  td.manual { cursor:pointer; } td.manual:hover { outline:2px solid #1d232b55; }
-  td.manual.guardando { opacity:.5; }
-  td.tipo.manual-nombre { font-style:italic; }
-  td.c:hover::after { content:attr(data-tip); white-space:pre-line; position:absolute; z-index:10; left:50%; top:100%; transform:translateX(-50%); margin-top:6px;
-    background:#1d232b; color:#fff; font-weight:400; text-align:left; padding:8px 10px; border-radius:6px; min-width:240px; max-width:360px; box-shadow:0 4px 14px #0003; }
+  .gris { background:var(--gris); color:var(--suave); } .neutro { background:var(--neutro); border:1px dashed var(--borde-fuerte) !important; }
+  td.manual { cursor:pointer; } td.manual:hover { box-shadow:0 0 0 2px var(--tinta-3); }
+  td.manual.guardando { opacity:.45; }
+  td.c:hover::after { content:attr(data-tip); white-space:pre-line; position:absolute; z-index:30; left:50%; top:calc(100% + 8px); transform:translateX(-50%);
+    background:var(--tinta); color:#e9eefb; font-weight:400; font-size:12.5px; line-height:1.5; text-align:left; padding:10px 12px; border-radius:8px;
+    min-width:250px; max-width:380px; box-shadow:0 8px 24px #0b122055; }
+  td.c:hover::before { content:""; position:absolute; z-index:31; left:50%; top:calc(100% + 2px); transform:translateX(-50%);
+    border:6px solid transparent; border-bottom-color:var(--tinta); }
   td.c:nth-last-child(-n+3):hover::after { left:auto; right:0; transform:none; }
-  .nota { font-size:12px; color:var(--suave); margin-top:12px; }
-  .mensaje { padding:8px 12px; border-radius:8px; margin:8px 0; background:#e5f4ec; color:#1f7a4d; }
-  .mensaje.error { background:#fde8e9; color:#a3262e; }
-  form.agregar { margin-top:16px; display:flex; gap:8px; flex-wrap:wrap; align-items:center; font-size:13px; }
-  form.agregar select, form.agregar input { font:inherit; padding:5px 8px; border:1px solid var(--borde); border-radius:6px; }
-  form.agregar button, button.quitar { font:inherit; padding:5px 10px; border-radius:6px; border:1px solid var(--acento); background:var(--acento); color:#fff; cursor:pointer; }
-  button.quitar { background:none; border:none; color:var(--suave); padding:0 4px; font-size:12px; }
-</style>
-</head>
-<body>
-<header>
-  <h1>Monitoreo {{ anio }}</h1>
-  <nav><a href="{{ url_for('index') }}">Configuración</a><a href="?anio={{ anio - 1 }}">← {{ anio - 1 }}</a><a href="?anio={{ anio + 1 }}">{{ anio + 1 }} →</a></nav>
-  <p class="sub">Cada recuadro compara lo que dice ARCA con lo que hay en Xubio. Pasá el mouse para ver el detalle.
-  {% if ultima %}Última verificación: {{ ultima|fecha }}.{% endif %}</p>
-</header>
-<main>
-  {% for categoria, texto in get_flashed_messages(with_categories=true) %}
-    <div class="mensaje {{ categoria }}">{{ texto }}</div>
-  {% endfor %}
-  <div class="leyenda">
-    <span style="--c:var(--verde)">Cargado (coincide con ARCA, o no se puede verificar)</span>
-    <span style="--c:var(--amarillo)">Se intentó cargar y hubo errores</span>
-    <span style="--c:var(--rojo)">No está cargado (−n: cuántos faltan)</span>
-    <span style="--c:var(--gris)">Sin verificar</span>
-    <span style="--c:var(--neutro)">Mes en curso o futuro</span>
+
+  .pie { display:flex; gap:14px; align-items:center; flex-wrap:wrap; margin-top:14px; }
+  form.agregar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; font-size:13px; padding:12px 14px; }
+  button.quitar { background:none; border:none; color:var(--tenue); padding:0 4px; font-size:12px; font-weight:400; }
+  button.quitar:hover { color:var(--error); }
+{% endblock %}
+
+{% block contenido %}
+{% set cuenta = namespace(verde=0, amarillo=0, rojo=0) %}
+{% for f in filas %}{% for r in f.renglones if not r.fila_id %}{% for celda in r.celdas %}
+  {% if celda.clase == 'verde' %}{% set cuenta.verde = cuenta.verde + 1 %}{% elif celda.clase == 'amarillo' %}{% set cuenta.amarillo = cuenta.amarillo + 1 %}{% elif celda.clase == 'rojo' %}{% set cuenta.rojo = cuenta.rojo + 1 %}{% endif %}
+{% endfor %}{% endfor %}{% endfor %}
+
+<div class="encabezado">
+  <div>
+    <h1>Monitoreo {{ anio }}</h1>
+    <p>Cada recuadro compara lo que dice ARCA con lo que hay en Xubio. Pasá el mouse para ver el detalle.
+    {% if ultima %}<br><span class="nota">Última verificación: {{ ultima|fecha }}</span>{% endif %}</p>
   </div>
-  <p class="nota" style="margin-top:-6px">Filas en cursiva (extractos): clic para cambiar. Rojo: no tenemos el extracto · Amarillo: lo tenemos, falta pasarlo · Verde: pasado.</p>
-  <div class="envoltura">
-  <table>
-    <thead><tr><th class="cliente">Cliente</th><th></th>{% for m in meses %}<th>{{ m }}-{{ (anio|string)[2:] }}</th>{% endfor %}</tr></thead>
-    <tbody>
+  <div class="derecha">
+    <div class="kpis">
+      <div class="kpi"><b style="color:var(--ok)">{{ cuenta.verde }}</b><span>meses cargados</span></div>
+      <div class="kpi"><b style="color:var(--aviso)">{{ cuenta.amarillo }}</b><span>con errores</span></div>
+      <div class="kpi"><b style="color:var(--error)">{{ cuenta.rojo }}</b><span>sin cargar</span></div>
+    </div>
+    <div class="selector-anio">
+      <a href="?anio={{ anio - 1 }}" aria-label="Año anterior">‹</a><b>{{ anio }}</b><a href="?anio={{ anio + 1 }}" aria-label="Año siguiente">›</a>
+    </div>
+  </div>
+</div>
+
+<div class="barra-herramientas">
+  <div class="leyenda">
+    <span style="--c:var(--verde)">Cargado</span>
+    <span style="--c:var(--amarillo)">Hubo errores</span>
+    <span style="--c:var(--rojo)">No cargado (−n faltan)</span>
+    <span style="--c:var(--gris)">Sin verificar</span>
+    <span style="--c:var(--neutro)">Mes en curso</span>
+    <span class="nota">· Extractos (en cursiva): clic para cambiar</span>
+  </div>
+  <div class="buscador">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+    <input type="search" placeholder="Buscar cliente o CUIT" data-filtro aria-label="Buscar cliente">
+  </div>
+</div>
+
+<div class="carta envoltura">
+  <table class="grilla">
+    <thead><tr>
+      <th class="izq" colspan="2">Cliente</th>
+      {% for m in meses %}<th class="{{ 'mes-actual' if anio == hoy.year and loop.index == hoy.month }}">{{ m }}-{{ (anio|string)[2:] }}</th>{% endfor %}
+    </tr></thead>
     {% for f in filas %}
-      <tr><td class="cliente" colspan="14">{{ f.c.razon_social }} <span style="color:var(--suave);font-weight:400">{{ formatear_cuit(f.c.cuit) }}</span></td></tr>
+    <tbody class="bloque" data-buscar="{{ (f.c.razon_social ~ f.c.cuit)|lower|replace(' ', '') }}">
+      <tr><td class="cliente" colspan="14">{{ f.c.razon_social }}<span class="cuit">{{ formatear_cuit(f.c.cuit) }}</span></td></tr>
       {% for r in f.renglones %}
       <tr>
-        <td></td><td class="tipo {{ 'manual-nombre' if r.fila_id }}">{{ r.nombre }}
+        <td></td>
+        <td class="tipo {{ 'manual-nombre' if r.fila_id }}">{{ r.nombre }}
           {% if r.fila_id %}<form method="post" action="{{ url_for('quitar_fila', fila_id=r.fila_id) }}" style="display:inline" onsubmit="return confirm('¿Quitar la fila {{ r.nombre|e }}? Se borran sus marcas.')"><input type="hidden" name="csrf" value="{{ csrf() }}"><button class="quitar" title="Quitar fila">✕</button></form>{% endif %}
         </td>
         {% for celda in r.celdas %}
@@ -81,20 +107,24 @@
         {% endfor %}
       </tr>
       {% endfor %}
-      <tr class="sep"><td colspan="14"></td></tr>
-    {% endfor %}
     </tbody>
+    {% endfor %}
   </table>
-  </div>
-  <form class="agregar" method="post" action="{{ url_for('agregar_fila') }}">
+</div>
+
+<div class="pie">
+  <form class="carta agregar" method="post" action="{{ url_for('agregar_fila') }}">
     <input type="hidden" name="csrf" value="{{ csrf() }}">
-    Agregar fila manual a
+    <b>Agregar extracto u otro control</b> a
     <select name="cuit">{% for f in filas %}<option value="{{ f.c.cuit }}">{{ f.c.razon_social[:40] }}</option>{% endfor %}</select>
     <input type="text" name="nombre" placeholder="Banco Galicia" required maxlength="80">
     <button type="submit">Agregar</button>
   </form>
-  <p class="nota">Se actualiza con <code>main.py verificar</code> y, mes a mes, después de cada carga automática.</p>
-</main>
+  <span class="nota">Se actualiza con <code>main.py verificar</code> y, mes a mes, después de cada carga automática.</span>
+</div>
+{% endblock %}
+
+{% block scripts %}
 <script>
   // Clic en una fila manual: se guarda en el servidor y se repinta el recuadro.
   const csrf = document.querySelector('meta[name="csrf"]').content;
@@ -118,5 +148,4 @@
     td.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); cambiar(td); } });
   });
 </script>
-</body>
-</html>
+{% endblock %}

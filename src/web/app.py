@@ -50,9 +50,9 @@ MEDIOS_VENTAS = {
 #: presentado; sin él (monotributistas, por ejemplo) se cargan tal cual
 #: vienen de Recibidos.
 MEDIOS_COMPRAS = {
-    FuenteCompras.LIBRO_IVA: "Mis Comprobantes, verificadas contra el Libro IVA presentado",
-    FuenteCompras.MIS_COMPROBANTES: "Mis Comprobantes, sin verificar (todo lo de Recibidos)",
-    FuenteCompras.PORTAL_IVA_XUBIO: "Las importa Xubio (módulo Portal IVA)",
+    FuenteCompras.LIBRO_IVA: "Verificadas contra el Libro IVA",
+    FuenteCompras.MIS_COMPROBANTES: "Todo Recibidos, sin verificar",
+    FuenteCompras.PORTAL_IVA_XUBIO: "Las importa Xubio (Portal IVA)",
     FuenteCompras.NINGUNA: "No se cargan",
 }
 
@@ -292,6 +292,7 @@ def create_app(session_factory: Callable[[], Session] | None = None, testing: bo
 
     app.jinja_env.globals.update(
         csrf=_token,
+        usuario_web=usuario,
         formatear_cuit=formatear_cuit,
         MEDIOS_VENTAS=MEDIOS_VENTAS,
         MEDIOS_COMPRAS=MEDIOS_COMPRAS,
@@ -324,6 +325,7 @@ def create_app(session_factory: Callable[[], Session] | None = None, testing: bo
             s.expunge_all()
         return render_template(
             "index.html",
+            seccion="configuracion",
             filas=filas,
             automatizados=sum(1 for f in filas if f["c"].activo),
         )
@@ -373,7 +375,7 @@ def create_app(session_factory: Callable[[], Session] | None = None, testing: bo
                 filas.append({"c": c, "renglones": renglones})
             s.expunge_all()
         return render_template(
-            "monitoreo.html", filas=filas, anio=anio, meses=MESES,
+            "monitoreo.html", seccion="monitoreo", hoy=hoy, filas=filas, anio=anio, meses=MESES,
             ultima=max((v.verificado_en for v in verifs.values()), default=None),
         )
 
