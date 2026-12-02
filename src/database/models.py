@@ -54,10 +54,15 @@ class FuenteCompras:
     #: Las bajamos nosotros del portal de ARCA (solapa "Recibidos") y las
     #: subimos a Xubio. Ver src/sync.py (compras).
     MIS_COMPROBANTES = "mis_comprobantes"
+    #: Las bajamos de Recibidos, pero solo se suben las que están en el Libro
+    #: IVA presentado en Portal IVA (lo presentado es lo que manda).
+    LIBRO_IVA = "libro_iva"
     #: Nadie las carga automáticamente todavía.
     NINGUNA = "ninguna"
 
-    TODAS = (PORTAL_IVA_XUBIO, MIS_COMPROBANTES, NINGUNA)
+    TODAS = (PORTAL_IVA_XUBIO, MIS_COMPROBANTES, LIBRO_IVA, NINGUNA)
+    #: Las que carga este programa.
+    PROPIAS = (MIS_COMPROBANTES, LIBRO_IVA)
 
 
 class EstadoSync:
@@ -284,6 +289,10 @@ class ComprobanteCompra(Base):
     fuente: Mapped[str] = mapped_column(String(30), nullable=False)
     raw: Mapped[dict | None] = mapped_column(JSONType)
 
+    #: Si figura en el Libro IVA presentado de su mes. Vacío mientras ese libro
+    #: no se haya leído (o el cliente no use la fuente 'libro_iva').
+    en_libro_iva: Mapped[bool | None] = mapped_column(Boolean)
+
     # Estado frente a Xubio
     estado_sync: Mapped[str] = mapped_column(
         String(20), nullable=False, default=EstadoSync.PENDIENTE
@@ -317,6 +326,35 @@ class ComprobanteCompra(Base):
             f"<Compra {self.tipo_cbte}-{self.pto_vta:05d}-{self.nro:08d} "
             f"de {self.emisor_cuit}>"
         )
+
+
+class LibroIVAPresentado(Base):
+    """Las compras de un Libro IVA presentado, tal como se leyeron de Portal IVA.
+
+    Se guarda para no volver a abrir el portal por un período ya leído y para
+    poder mostrar qué decía el libro cuando se conciliaron las compras.
+    """
+
+    __tablename__ = "libros_iva"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cliente_id: Mapped[int] = mapped_column(
+        ForeignKey("clientes_afip.id", ondelete="CASCADE"), nullable=False
+    )
+    #: "AAAA-MM"
+    periodo: Mapped[str] = mapped_column(String(7), nullable=False)
+    presentado_el: Mapped[dt.date | None] = mapped_column()
+    secuencia: Mapped[str | None] = mapped_column(String(60))
+    cantidad: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    #: Lista de {tipo_cbte, pto_vta, nro, emisor_cuit, fecha, total, emisor_nombre}.
+    compras: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    leido_en: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("cliente_id", "periodo", name="uq_libro_iva_periodo"),
+    )
 
 
 class TicketAcceso(Base):

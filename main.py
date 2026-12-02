@@ -1243,6 +1243,37 @@ def calendario(cuits: tuple[str, ...], dia: int | None) -> None:
             click.echo(f"  {cliente.razon_social[:38]:<38} {cuando}")
 
 
+@cli.command("libro-iva")
+@click.option("--cuit", required=True)
+@click.option("--periodo", "periodos", multiple=True, required=True,
+              help="AAAA-MM. Repetible.")
+@click.option("--headed", is_flag=True, help="Navegador visible.")
+def libro_iva(cuit: str, periodos: tuple[str, ...], headed: bool) -> None:
+    """Lee el Libro IVA presentado en Portal IVA (solo lectura, no guarda nada).
+
+    Sirve para verificar el acceso y ver cuántas compras tiene cada libro.
+    """
+    from src.afip.portal_iva import PortalIVA
+
+    try:
+        pedidos = [tuple(int(x) for x in p.split("-")) for p in periodos]
+    except ValueError:
+        raise click.ClickException("El período va como AAAA-MM, por ejemplo 2026-10.")
+    with get_session() as session:
+        cliente = _buscar_cliente(session, cuit)
+        if cliente is None:
+            raise click.ClickException(f"No existe el cliente {cuit}")
+        session.expunge(cliente)
+    for (anio, mes), libro in PortalIVA().libros_de_compras(cliente, pedidos, headless=not headed).items():
+        if libro is None:
+            click.echo(f"  {mes:02d}/{anio}: todavía no presentado")
+        else:
+            click.echo(
+                f"  {mes:02d}/{anio}: presentado el {libro.presentado_el:%d/%m/%Y} "
+                f"({libro.secuencia}), {len(libro.compras)} compras"
+            )
+
+
 @cli.command("cambiar-fuente-compras")
 @click.option("--cuit", "cuits", multiple=True, required=True, help="Repetible.")
 @click.option("--fuente", type=click.Choice(FuenteCompras.TODAS), required=True)

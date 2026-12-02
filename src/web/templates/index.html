@@ -118,7 +118,7 @@
                 <option value="{{ c.fuente_compras }}" selected>{{ COMPRAS_SOLO_LECTURA[c.fuente_compras] }}</option>
               {% endif %}
             </select>
-            <div class="nota">Desde el Libro IVA presentado: pendiente.</div>
+            {% if c.fuente_compras == 'libro_iva' %}<div class="nota">Se suben recién cuando el libro del mes está presentado.</div>{% endif %}
           </td>
           <td data-etiqueta="Día del mes"><input type="number" form="g{{ c.cuit }}" name="dia" min="1" max="28" value="{{ c.dia_sincronizacion or '' }}" placeholder="diario"></td>
           <td data-etiqueta="Estado">
@@ -129,6 +129,8 @@
                 Última corrida {{ f.log.inicio|fecha }}:
                 {% if f.log.ok %}<span class="chip ok">bien</span>{% else %}<span class="chip error" title="{{ f.log.detalle or '' }}">con errores</span>{% endif %}
                 {{ f.log.subidos }} ventas subidas{% if f.log.compras_subidas is not none %}, {{ f.log.compras_subidas }} compras{% endif %}
+                {% for linea in f.esperando %}<br><span class="chip falta">{{ linea }}</span>{% endfor %}
+                {% if f.avisos %}<br><span class="chip falta" title="{{ f.avisos|join('\n') }}">{{ f.avisos|length }} aviso(s) para revisar</span>{% endif %}
               {% else %}Nunca corrió.{% endif %}
               {% if c.last_sync %}<br>Última carga completa: {{ c.last_sync|fecha }}{% endif %}
             </div>

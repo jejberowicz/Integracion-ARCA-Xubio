@@ -62,9 +62,18 @@ monotributistas): se configura con `mapear-compras`.
 > va a la DDJJ y después a los asientos: las compras en Xubio tienen que ser
 > **exactamente** las de ese libro. Recibidos trae de más (julio 2026 de un
 > cliente: 40 recibidas, 24 en el libro). Por eso subir todo Recibidos está
-> mal, y la fuente de compras tiene que pasar a ser el libro presentado.
-> **Pendiente:** implementarlo. Mientras tanto, nadie tiene
-> `fuente_compras = mis_comprobantes`.
+> mal: nadie tiene que tener `fuente_compras = mis_comprobantes`.
+
+**`fuente_compras = libro_iva`** es la forma correcta (`src/afip/portal_iva.py`,
+`conciliar_con_libro` en `src/sync.py`): baja Recibidos, lee el libro
+presentado de cada mes cerrado (tabla `libros_iva`, se lee una sola vez) y
+marca `en_libro_iva` en cada compra. Solo se suben las que están en el libro;
+las otras quedan `ignorado`. Avisa (sin frenar) lo del libro que falta en
+Recibidos y lo subido a Xubio que no está en el libro (**nunca** borra de
+Xubio). Si el libro de un mes no está presentado, ese mes queda esperando y
+`last_sync` no avanza: la corrida del día siguiente vuelve a mirar. Los libros
+se presentan entre el 11 y el 13, así que las compras entran unos días después
+del día 10. Solo verificado para quien se representa a sí mismo.
 
 > **PENDIENTE IMPORTANTE — Otros Tributos de las compras.** El CSV de ARCA trae
 > "Otros Tributos" como un único total, sin decir qué impuesto es. Hoy van todos
@@ -151,6 +160,18 @@ acá parece raro, es porque la realidad es rara.
   23 total. El botón "CSV" de la pantalla no dispara una descarga.
 - Cada libro registra solo comprobantes con fecha de su propio período.
 - El listado de compras de un exento **no trae percepciones**.
+- Portal IVA es una aplicación de una sola página: después de cada navegación
+  hay que **esperar** a que dibuje (las tarjetas, la pestaña de "Ver", el
+  DataTable); `networkidle` no alcanza.
+- Volver a la URL de inicio deja la página en blanco: la sesión viaja en el
+  enlace del buscador del portal.
+- "Ver" **navega en la misma pestaña** al visor (`liva.afip.gob.ar`). No usar
+  `expect_page`: esperar una pestaña que no llega hace que después el visor
+  responda "El usuario no está logueado o la sesión ha expirado".
+- El visor admite **un libro por sesión**: un segundo libro en el mismo login
+  da ese mismo error. Se hace un login por período (~20 s cada uno).
+- El período de una fila se compara exacto ("07/2026" aparece también dentro
+  de la fecha de presentación "13/07/2026" de otra fila).
 
 ### Xubio
 
@@ -228,10 +249,10 @@ IVA (133 de 133 con la misma forma) y con altas por API:
 | Alta de comprobante en Xubio | **Verificado con uno real** (`transaccionid 9000001`) |
 | Protección contra duplicados en Xubio | Funciona (17 detectados como ya cargados) |
 | Compras por `mis_comprobantes` (Recibidos → Xubio) | Funciona técnicamente, pero **no usar**: sube de más (ver Portal IVA) |
-| Compras desde el Libro IVA presentado (Portal IVA) | Explorado a mano; falta implementarlo |
+| Compras `libro_iva` (Recibidos filtrado por el libro presentado) | Verificado en vivo: agosto a octubre 2026 de un cliente concilian exacto contra Xubio |
 | Compras con IVA discriminado (inscriptos) | No implementado |
 | DAG de Airflow (`arca_xubio_sincronizacion`) | Parsea y corre; falta dejarlo como servicio |
-| 175 tests | Pasan, sin tocar la red (6 del DAG, solo con Airflow instalado) |
+| 215 tests | Pasan, sin tocar la red (6 del DAG, solo con Airflow instalado) |
 
 ### Clientes
 
@@ -333,6 +354,7 @@ python main.py probar-afip --cuit A
 python main.py probar-xubio --cuit A [--listar productos]
 python main.py analizar-xubio [--cuit A]        # qué productos usa cada uno
 python main.py representados --usuario 20XXXXXXXXX
+python main.py libro-iva --cuit A --periodo 2026-10  # lee el libro presentado
 python main.py scrapear --cuit A --explorar     # vuelca el DOM del portal
 
 # Operación

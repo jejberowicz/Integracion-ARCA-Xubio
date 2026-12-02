@@ -23,6 +23,7 @@ from src.database.models import (
     ComprobanteCompra,
     EstadoSync,
     FuenteCompras,
+    LibroIVAPresentado,
     LogSync,
 )
 from src.xubio.client import ErrorXubio, XubioClient
@@ -53,6 +54,12 @@ class Resultado:
     compras_fallidas: int = 0
     compras_ya_estaban: int = 0
     compras_sin_certeza: int = 0
+    #: Fuente 'libro_iva': compras de Recibidos que no están en el libro (no se suben).
+    compras_fuera_del_libro: int = 0
+    #: Períodos cerrados cuyo Libro IVA todavía no se presentó ("AAAA-MM").
+    compras_esperando_libro: list[str] = field(default_factory=list)
+    #: Lo que alguien tiene que mirar pero no es una falla (no frena la corrida).
+    avisos: list[str] = field(default_factory=list)
     errores: list[str] = field(default_factory=list)
     #: True cuando el fallo lo tiene que resolver una persona (captcha, 2FA,
     #: un trámite pendiente en ARCA). En una corrida por cron es la diferencia
@@ -85,8 +92,16 @@ class Resultado:
                 compras.append(f"{self.compras_ya_estaban} ya estaban")
             if self.compras_sin_certeza:
                 compras.append(f"{self.compras_sin_certeza} sin confirmar")
+            if self.compras_fuera_del_libro:
+                compras.append(f"{self.compras_fuera_del_libro} fuera del Libro IVA")
             compras.append(f"{self.compras_fallidas} fallidas")
+            if self.compras_esperando_libro:
+                compras.append(
+                    "esperando Libro IVA de " + ", ".join(self.compras_esperando_libro)
+                )
             texto += " | compras: " + ", ".join(compras)
+        for aviso in self.avisos:
+            texto += f"\n  aviso: {aviso}"
         return texto
 
 
@@ -268,7 +283,7 @@ def subir(session: Session, cliente: Cliente, resultado: Resultado) -> None:
 
 def maneja_compras(cliente: Cliente) -> bool:
     """Si las compras de este cliente las carga este programa."""
-    return cliente.fuente_compras == FuenteCompras.MIS_COMPROBANTES
+    return cliente.fuente_compras in FuenteCompras.PROPIAS
 
 
 def _persistir_compra(
@@ -341,15 +356,157 @@ def descargar_compras(
     session.flush()
 
 
+# --- Conciliación con el Libro IVA presentado (fuente 'libro_iva') ---
+
+def _periodo(anio: int, mes: int) -> str:
+    return f"{anio:04d}-{mes:02d}"
+
+
+def meses_cerrados(desde: dt.date, hasta: dt.date, hoy: dt.date | None = None) -> list[tuple[int, int]]:
+    """Los meses que tocan el rango y ya terminaron: solo esos pueden tener un
+    Libro IVA presentado."""
+    hoy = hoy or dt.date.today()
+    meses, actual = [], desde.replace(day=1)
+    while actual <= hasta:
+        siguiente = (actual + dt.timedelta(days=32)).replace(day=1)
+        if siguiente <= hoy:  # el mes ya terminó
+            meses.append((actual.year, actual.month))
+        actual = siguiente
+    return meses
+
+
+def periodos_sin_libro(
+    session: Session, cliente: Cliente, desde: dt.date, hasta: dt.date, hoy: dt.date | None = None
+) -> list[str]:
+    """Meses cerrados del rango cuyo libro todavía no se leyó presentado."""
+    periodos = [_periodo(*m) for m in meses_cerrados(desde, hasta, hoy)]
+    if not periodos:
+        return []
+    leidos = set(
+        session.scalars(
+            select(LibroIVAPresentado.periodo).where(
+                LibroIVAPresentado.cliente_id == cliente.id,
+                LibroIVAPresentado.periodo.in_(periodos),
+            )
+        )
+    )
+    return [p for p in periodos if p not in leidos]
+
+
+def _clave_compra(c: ComprobanteCompra) -> tuple[int, int, int, str]:
+    return (c.tipo_cbte, c.pto_vta, c.nro, c.emisor_cuit)
+
+
+def _aplicar_libro(
+    session: Session, cliente: Cliente, libro: LibroIVAPresentado, resultado: Resultado
+) -> None:
+    """Marca qué compras del mes están en el libro. Las que no, no se suben."""
+    anio, mes = (int(x) for x in libro.periodo.split("-"))
+    inicio = dt.date(anio, mes, 1)
+    fin = (inicio + dt.timedelta(days=32)).replace(day=1) - dt.timedelta(days=1)
+    etiqueta = f"{mes:02d}/{anio}"
+    en_libro = {
+        (int(x["tipo_cbte"]), int(x["pto_vta"]), int(x["nro"]), str(x["emisor_cuit"])): x
+        for x in libro.compras
+    }
+    del_mes = list(
+        session.scalars(
+            select(ComprobanteCompra).where(
+                ComprobanteCompra.cliente_id == cliente.id,
+                ComprobanteCompra.fecha.between(inicio, fin),
+            )
+        )
+    )
+    for compra in del_mes:
+        esta = _clave_compra(compra) in en_libro
+        compra.en_libro_iva = esta
+        if esta:
+            continue
+        if compra.estado_sync in (EstadoSync.PENDIENTE, EstadoSync.ERROR):
+            compra.estado_sync = EstadoSync.IGNORADO
+            compra.error_sync = f"No está en el Libro IVA presentado de {etiqueta}."
+            resultado.compras_fuera_del_libro += 1
+        elif compra.estado_sync == EstadoSync.SUBIDO:
+            # No se borra nada de Xubio solo: eso lo decide una persona.
+            resultado.avisos.append(
+                f"{compra} está en Xubio pero no en el Libro IVA de {etiqueta}: revisarla"
+            )
+
+    faltan = set(en_libro) - {_clave_compra(c) for c in del_mes}
+    for tipo, pto, nro, cuit in sorted(faltan):
+        resultado.avisos.append(
+            f"En el Libro IVA de {etiqueta} pero no en Recibidos: "
+            f"tipo {tipo} {pto:05d}-{nro:08d} de {cuit}"
+        )
+    session.flush()
+
+
+def conciliar_con_libro(
+    session: Session,
+    cliente: Cliente,
+    desde: dt.date,
+    hasta: dt.date,
+    resultado: Resultado,
+    portal=None,
+    hoy: dt.date | None = None,
+) -> None:
+    """Lee de Portal IVA los libros que falten y concilia cada mes cerrado.
+
+    Un mes sin libro presentado queda esperando: sus compras no se suben y
+    ``last_sync`` no avanza, así que se vuelve a mirar en la próxima corrida.
+    """
+    meses = meses_cerrados(desde, hasta, hoy)
+    a_leer = [m for m in meses if _periodo(*m) in periodos_sin_libro(session, cliente, desde, hasta, hoy)]
+    if a_leer:
+        if portal is None:
+            from src.afip.portal_iva import PortalIVA
+
+            portal = PortalIVA()
+        for (anio, mes), leido in portal.libros_de_compras(cliente, a_leer).items():
+            if leido is None:
+                continue
+            session.add(
+                LibroIVAPresentado(
+                    cliente_id=cliente.id,
+                    periodo=_periodo(anio, mes),
+                    presentado_el=leido.presentado_el,
+                    secuencia=leido.secuencia,
+                    cantidad=len(leido.compras),
+                    compras=[c.a_dict() for c in leido.compras],
+                )
+            )
+        session.flush()
+
+    libros = {
+        l.periodo: l
+        for l in session.scalars(
+            select(LibroIVAPresentado).where(
+                LibroIVAPresentado.cliente_id == cliente.id,
+                LibroIVAPresentado.periodo.in_([_periodo(*m) for m in meses]),
+            )
+        )
+    }
+    for m in meses:
+        libro = libros.get(_periodo(*m))
+        if libro is None:
+            resultado.compras_esperando_libro.append(_periodo(*m))
+        else:
+            _aplicar_libro(session, cliente, libro, resultado)
+
+
 def compras_pendientes(session: Session, cliente: Cliente) -> list[ComprobanteCompra]:
+    filtros = [
+        ComprobanteCompra.cliente_id == cliente.id,
+        ComprobanteCompra.estado_sync.in_((EstadoSync.PENDIENTE, EstadoSync.ERROR)),
+        ComprobanteCompra.intentos_sync < MAX_INTENTOS_SUBIDA,
+    ]
+    if cliente.fuente_compras == FuenteCompras.LIBRO_IVA:
+        # Solo lo confirmado contra el libro presentado.
+        filtros.append(ComprobanteCompra.en_libro_iva.is_(True))
     return list(
         session.scalars(
             select(ComprobanteCompra)
-            .where(
-                ComprobanteCompra.cliente_id == cliente.id,
-                ComprobanteCompra.estado_sync.in_((EstadoSync.PENDIENTE, EstadoSync.ERROR)),
-                ComprobanteCompra.intentos_sync < MAX_INTENTOS_SUBIDA,
-            )
+            .where(*filtros)
             .order_by(ComprobanteCompra.fecha, ComprobanteCompra.emisor_cuit,
                       ComprobanteCompra.nro)
         )
@@ -371,6 +528,19 @@ def subir_compras(
 
     for compra in a_subir:
         compra.intentos_sync += 1
+        if compra.imp_total - compra.imp_trib <= 0:
+            # Verificado: Xubio rechaza un renglón en $0 y una compra sin
+            # renglones. Pasa con comprobantes de total $0 y con notas de
+            # crédito que son enteras tributo.
+            compra.estado_sync = EstadoSync.ERROR
+            compra.intentos_sync = MAX_INTENTOS_SUBIDA
+            compra.error_sync = (
+                "Xubio no acepta compras sin importe neto (total $0 o todo "
+                "tributos). Si corresponde, cargarla a mano."
+            )
+            resultado.avisos.append(f"{compra}: {compra.error_sync}")
+            session.flush()
+            continue
         try:
             estado, xubio_id = xubio.existente_compra(compra)
 
@@ -436,15 +606,24 @@ def sincronizar_cliente(
             if not solo_descargar:
                 subir(session, cliente, resultado)
 
+        con_libro = cliente.fuente_compras == FuenteCompras.LIBRO_IVA
         if resultado.con_compras:
             if not solo_subir:
                 descargar_compras(session, cliente, desde, hasta, resultado)
+                if con_libro:
+                    conciliar_con_libro(session, cliente, desde, hasta, resultado)
             if not solo_descargar:
                 subir_compras(session, cliente, resultado)
 
         # Con --solo-compras las ventas no se tocaron: no se puede dar el
-        # período por sincronizado.
-        if not solo_descargar and not solo_compras and resultado.ok:
+        # período por sincronizado. Tampoco mientras falte un Libro IVA: así la
+        # corrida de mañana vuelve a mirar si ya se presentó.
+        esperando = (
+            periodos_sin_libro(session, cliente, desde, hasta) if con_libro else []
+        )
+        if esperando and not resultado.compras_esperando_libro:
+            resultado.compras_esperando_libro = esperando
+        if not solo_descargar and not solo_compras and resultado.ok and not esperando:
             cliente.last_sync = dt.datetime.now(dt.timezone.utc)
     except Exception as exc:
         resultado.errores.append(f"{type(exc).__name__}: {exc}")
@@ -461,7 +640,12 @@ def sincronizar_cliente(
             bitacora.compras_subidas = resultado.compras_subidas
             bitacora.compras_fallidas = resultado.compras_fallidas
         bitacora.ok = resultado.ok
-        bitacora.detalle = "\n".join(resultado.errores) or None
+        notas = list(resultado.errores) + [f"aviso: {a}" for a in resultado.avisos]
+        if resultado.compras_esperando_libro:
+            notas.append(
+                "esperando Libro IVA de " + ", ".join(resultado.compras_esperando_libro)
+            )
+        bitacora.detalle = "\n".join(notas) or None
         session.flush()
 
     return resultado
@@ -483,6 +667,8 @@ def _necesita_una_persona(exc: Exception) -> bool:
             "certificado expirado",
             "faltan las credenciales",
             "falta configurar las compras",
+            "todavía no está verificado",
+            "no tiene el servicio adherido",
         )
     )
 

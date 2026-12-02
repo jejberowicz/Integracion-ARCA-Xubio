@@ -39,6 +39,7 @@ MEDIOS_VENTAS = {
 MEDIOS_COMPRAS = {
     FuenteCompras.NINGUNA: "No se cargan",
     FuenteCompras.PORTAL_IVA_XUBIO: "Las importa Xubio (módulo Portal IVA)",
+    FuenteCompras.LIBRO_IVA: "Este programa: Mis Comprobantes verificado contra el Libro IVA presentado",
 }
 COMPRAS_SOLO_LECTURA = {
     FuenteCompras.MIS_COMPROBANTES: "Este programa, desde Recibidos (no recomendado)",
@@ -66,6 +67,14 @@ def faltantes(cliente: Cliente) -> list[str]:
         falta.append("credenciales de Xubio")
     if not _producto_configurado(cliente):
         falta.append("producto de Xubio")
+    if cliente.fuente_compras in FuenteCompras.PROPIAS:
+        compras = (cliente.config_xubio or {}).get("compras") or {}
+        if not compras.get("producto_id"):
+            falta.append("configuración de compras (mapear-compras)")
+        if cliente.fuente_compras == FuenteCompras.LIBRO_IVA and (
+            normalizar_cuit(cliente.clave_fiscal_usuario or "") != cliente.cuit
+        ):
+            falta.append("Portal IVA de un representado (sin verificar)")
     return falta
 
 
@@ -139,9 +148,15 @@ def create_app(session_factory: Callable[[], Session] | None = None, testing: bo
                 log.cliente_id: log
                 for log in s.scalars(select(LogSync).where(LogSync.id.in_(ultimo.values())))
             }
-            filas = [
-                {"c": c, "falta": faltantes(c), "log": logs.get(c.id)} for c in clientes
-            ]
+            filas = []
+            for c in clientes:
+                log = logs.get(c.id)
+                lineas = (log.detalle or "").splitlines() if log else []
+                filas.append({
+                    "c": c, "falta": faltantes(c), "log": log,
+                    "esperando": [x for x in lineas if x.startswith("esperando")],
+                    "avisos": [x[len("aviso: "):] for x in lineas if x.startswith("aviso: ")],
+                })
             s.expunge_all()
         return render_template(
             "index.html",

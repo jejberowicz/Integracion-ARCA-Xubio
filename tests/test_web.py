@@ -155,3 +155,16 @@ def test_sin_contrasena_no_arranca(fabrica, monkeypatch):
     monkeypatch.delenv("WEB_PASSWORD", raising=False)
     with pytest.raises(RuntimeError, match="WEB_PASSWORD"):
         create_app(session_factory=fabrica)
+
+
+def test_se_puede_elegir_compras_verificadas_contra_el_libro(web, fabrica):
+    web.post("/cliente/30712345671", data={
+        "csrf": _csrf(web), "fuente_ventas": "mis_comprobantes",
+        "fuente_compras": "libro_iva", "dia": "10",
+    })
+    c = _cliente(fabrica)
+    assert c.fuente_compras == FuenteCompras.LIBRO_IVA
+    html = web.get("/").get_data(as_text=True)
+    assert "configuración de compras" in html
+    # Empresa sin representado verificado en Portal IVA: se avisa.
+    assert "Portal IVA de un representado" in html
