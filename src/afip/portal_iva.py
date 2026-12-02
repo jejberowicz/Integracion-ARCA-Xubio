@@ -216,6 +216,21 @@ class PortalIVA:
         presentó."""
         from playwright.sync_api import sync_playwright
 
+        usuario, password = self._credenciales(cliente)
+        perfil = config.DOWNLOADS_PATH / ".perfiles" / str(usuario)
+        perfil.mkdir(parents=True, exist_ok=True)
+        diag = Diagnostico(config.DOWNLOADS_PATH / ".debug" / str(cliente.cuit))
+        resultado: dict[tuple[int, int], LibroIVA | None] = {}
+
+        # Un login completo por período. Verificado: el visor del libro admite
+        # una sola consulta por sesión; un segundo libro en la misma sesión da
+        # "El usuario no está logueado o la sesión ha expirado".
+        with sync_playwright() as p:
+            for periodo in periodos:
+                resultado[periodo] = self._un_periodo(p, perfil, headless, usuario, password, periodo, diag)
+        return resultado
+
+    def _credenciales(self, cliente: Cliente) -> tuple[str, str]:
         usuario = cliente.clave_fiscal_usuario
         password = crypto.descifrar(cliente.clave_fiscal_password)
         if not (usuario and password):
@@ -229,19 +244,7 @@ class PortalIVA:
                 f"{usuario}) todavía no está verificado. Hay que configurar las "
                 "compras de este cliente a mano por ahora."
             )
-
-        perfil = config.DOWNLOADS_PATH / ".perfiles" / str(usuario)
-        perfil.mkdir(parents=True, exist_ok=True)
-        diag = Diagnostico(config.DOWNLOADS_PATH / ".debug" / str(cliente.cuit))
-        resultado: dict[tuple[int, int], LibroIVA | None] = {}
-
-        # Un login completo por período. Verificado: el visor del libro admite
-        # una sola consulta por sesión; un segundo libro en la misma sesión da
-        # "El usuario no está logueado o la sesión ha expirado".
-        with sync_playwright() as p:
-            for periodo in periodos:
-                resultado[periodo] = self._un_periodo(p, perfil, headless, usuario, password, periodo, diag)
-        return resultado
+        return usuario, password
 
     def _un_periodo(self, p, perfil, headless, usuario, password, periodo, diag) -> LibroIVA | None:
         contexto = p.chromium.launch_persistent_context(
@@ -302,20 +305,54 @@ class PortalIVA:
         servicio.wait_for_load_state("networkidle")
         servicio.wait_for_timeout(2500)
 
-    def _leer_periodo(self, servicio, periodo: tuple[int, int], diag: Diagnostico) -> LibroIVA | None:
-        anio, mes = periodo
-        etiqueta = f"{mes:02d}/{anio}"
+    def _listado(self, servicio, diag: Diagnostico) -> list[Presentacion]:
+        """Las filas del listado de Libros IVA presentados."""
         self._consultar(servicio, "Declaraciones juradas presentadas", diag)
         self._consultar(servicio, "Libro IVA", diag)
         if "livas.anteriores" not in servicio.url:
             diag.volcar(servicio, "portal-iva-listado")
             raise ErrorPortalIVA("No se llegó al listado de libros presentados.")
-
-        filas = [
+        servicio.wait_for_timeout(1500)
+        return [
             f for f in (parsear_fila_listado(x["indice"], x["texto"])
                         for x in servicio.evaluate(_JS_FILAS))
             if f is not None
         ]
+
+    def presentaciones(self, cliente: Cliente, headless: bool = True) -> list[Presentacion]:
+        """Todos los libros presentados del cliente (lista vacía si no tiene).
+
+        Lanza ErrorPortalIVA si el usuario no tiene Portal IVA o es un
+        representado (no verificado).
+        """
+        from playwright.sync_api import sync_playwright
+
+        usuario, password = self._credenciales(cliente)
+        perfil = config.DOWNLOADS_PATH / ".perfiles" / str(usuario)
+        diag = Diagnostico(config.DOWNLOADS_PATH / ".debug" / str(cliente.cuit))
+        with sync_playwright() as p:
+            contexto = p.chromium.launch_persistent_context(
+                user_data_dir=str(perfil), headless=headless,
+                viewport={"width": 1440, "height": 900},
+            )
+            pagina = contexto.pages[0] if contexto.pages else contexto.new_page()
+            pagina.set_default_timeout(30_000)
+            try:
+                MisComprobantes()._ir_al_portal(pagina, usuario, password, diag)
+                servicio = self._abrir_portal_iva(pagina, diag)
+                return self._listado(servicio, diag)
+            except ErrorMisComprobantes:
+                raise
+            except Exception as exc:
+                diag.volcar(contexto.pages[-1], "portal-iva-error")
+                raise ErrorPortalIVA(f"Falló la lectura de Portal IVA: {exc}") from exc
+            finally:
+                contexto.close()
+
+    def _leer_periodo(self, servicio, periodo: tuple[int, int], diag: Diagnostico) -> LibroIVA | None:
+        anio, mes = periodo
+        etiqueta = f"{mes:02d}/{anio}"
+        filas = self._listado(servicio, diag)
         elegida = elegir_presentacion(filas, periodo)
         if elegida is None:
             log.info("Libro IVA %s: todavía no presentado", etiqueta)

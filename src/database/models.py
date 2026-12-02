@@ -357,6 +357,47 @@ class LibroIVAPresentado(Base):
     )
 
 
+class Verificacion(Base):
+    """Control de un mes: lo que dice ARCA contra lo que hay en Xubio.
+
+    Una fila por cliente, período y tipo (ventas o compras). La lee la
+    pantalla de monitoreo; la escribe ``main.py verificar``.
+    """
+
+    __tablename__ = "verificaciones"
+
+    OK = "ok"                      # coincide
+    DIFERENCIAS = "diferencias"    # faltan o sobran comprobantes en Xubio
+    SIN_XUBIO = "sin_xubio"        # se contó ARCA, pero no hay credenciales de Xubio
+    ESPERANDO_LIBRO = "esperando_libro"  # el Libro IVA del mes no está presentado
+    ERROR = "error"                # no se pudo verificar
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    cliente_id: Mapped[int] = mapped_column(
+        ForeignKey("clientes_afip.id", ondelete="CASCADE"), nullable=False
+    )
+    periodo: Mapped[str] = mapped_column(String(7), nullable=False)  # "AAAA-MM"
+    tipo: Mapped[str] = mapped_column(String(10), nullable=False)    # ventas | compras
+    estado: Mapped[str] = mapped_column(String(20), nullable=False)
+    #: De dónde salió el lado ARCA: emitidos, recibidos o libro_iva.
+    origen: Mapped[str | None] = mapped_column(String(20))
+    en_afip: Mapped[int | None] = mapped_column(Integer)
+    en_xubio: Mapped[int | None] = mapped_column(Integer)
+    #: Números ("B-00001-00000123") que están en ARCA y no en Xubio, y al revés.
+    faltan: Mapped[list | None] = mapped_column(JSONType)
+    sobran: Mapped[list | None] = mapped_column(JSONType)
+    #: Comprobantes que Xubio no acepta (sin importe neto): no cuentan como faltantes.
+    no_cargables: Mapped[list | None] = mapped_column(JSONType)
+    detalle: Mapped[str | None] = mapped_column(Text)
+    verificado_en: Mapped[dt.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("cliente_id", "periodo", "tipo", name="uq_verificacion"),
+    )
+
+
 class TicketAcceso(Base):
     """Ticket de Acceso (TA) de WSAA cacheado.
 

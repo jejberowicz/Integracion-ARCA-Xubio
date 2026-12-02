@@ -24,7 +24,7 @@ from flask import Flask, abort, flash, redirect, render_template, request, sessi
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from src.database.models import Cliente, FuenteCompras, FuenteVentas, LogSync
+from src.database.models import Cliente, FuenteCompras, FuenteVentas, LogSync, Verificacion
 from src.security import crypto
 from src.utils.helpers import cuit_valido, es_persona_fisica, formatear_cuit, normalizar_cuit
 
@@ -34,15 +34,14 @@ MEDIOS_VENTAS = {
     FuenteVentas.WSFE: "Web service con certificado (no se usa)",
 }
 
-#: Para las compras. 'mis_comprobantes' (Recibidos) no se ofrece: sube de más
-#: hasta que la fuente sea el Libro IVA presentado (ver CLAUDE.md).
+#: Para las compras. Con Portal IVA conviene verificar contra el libro
+#: presentado; sin él (monotributistas, por ejemplo) se cargan tal cual
+#: vienen de Recibidos.
 MEDIOS_COMPRAS = {
-    FuenteCompras.NINGUNA: "No se cargan",
+    FuenteCompras.LIBRO_IVA: "Mis Comprobantes, verificadas contra el Libro IVA presentado",
+    FuenteCompras.MIS_COMPROBANTES: "Mis Comprobantes, sin verificar (todo lo de Recibidos)",
     FuenteCompras.PORTAL_IVA_XUBIO: "Las importa Xubio (módulo Portal IVA)",
-    FuenteCompras.LIBRO_IVA: "Este programa: Mis Comprobantes verificado contra el Libro IVA presentado",
-}
-COMPRAS_SOLO_LECTURA = {
-    FuenteCompras.MIS_COMPROBANTES: "Este programa, desde Recibidos (no recomendado)",
+    FuenteCompras.NINGUNA: "No se cargan",
 }
 
 DIA_POR_DEFECTO = 10
@@ -76,6 +75,63 @@ def faltantes(cliente: Cliente) -> list[str]:
         ):
             falta.append("Portal IVA de un representado (sin verificar)")
     return falta
+
+
+MESES = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+
+ETIQUETA_ESTADO = {
+    Verificacion.OK: "Coincide con ARCA",
+    Verificacion.DIFERENCIAS: "Hay diferencias",
+    Verificacion.SIN_XUBIO: "Sin credenciales de Xubio: solo se contó ARCA",
+    Verificacion.ESPERANDO_LIBRO: "Esperando que se presente el Libro IVA",
+    Verificacion.ERROR: "No se pudo verificar",
+}
+
+ORIGEN = {"emitidos": "Mis Comprobantes (Emitidos)", "recibidos": "Mis Comprobantes (Recibidos)",
+          "libro_iva": "Libro IVA presentado"}
+
+
+def _lista(nombre: str, numeros: list | None, tope: int = 6) -> list[str]:
+    if not numeros:
+        return []
+    extra = f" y {len(numeros) - tope} más" if len(numeros) > tope else ""
+    return [f"{nombre} ({len(numeros)}): " + ", ".join(numeros[:tope]) + extra]
+
+
+def _celda(v: Verificacion | None, cerrado: bool, tipo: str, mes: int, anio: int) -> dict:
+    """Color y texto del recuadro de un mes."""
+    titulo = f"{tipo.capitalize()} {MESES[mes - 1]}-{str(anio)[2:]}"
+    if not cerrado:
+        return {"clase": "futuro", "texto": "", "tip": f"{titulo}\nEl mes todavía no cerró."}
+    if v is None:
+        return {"clase": "sin_verificar", "texto": "", "tip": f"{titulo}\nTodavía no se verificó."}
+    lineas = [titulo, ETIQUETA_ESTADO.get(v.estado, v.estado)]
+    if v.origen:
+        lineas.append(f"Fuente ARCA: {ORIGEN.get(v.origen, v.origen)}")
+    if v.en_afip is not None:
+        lineas.append(f"En ARCA: {v.en_afip}" + (f"  ·  En Xubio: {v.en_xubio}" if v.en_xubio is not None else ""))
+    lineas += _lista("Faltan en Xubio", v.faltan)
+    lineas += _lista("Sobran en Xubio", v.sobran)
+    lineas += _lista("Xubio no los acepta (sin importe)", v.no_cargables)
+    if v.detalle:
+        lineas.append(v.detalle[:300])
+    fecha = v.verificado_en
+    if fecha is not None:
+        if fecha.tzinfo is None:
+            fecha = fecha.replace(tzinfo=dt.timezone.utc)
+        lineas.append(f"Verificado el {fecha.astimezone():%d/%m/%Y %H:%M}")
+    texto = ""
+    if v.estado == Verificacion.OK:
+        texto = str(v.en_afip)
+    elif v.estado == Verificacion.DIFERENCIAS:
+        texto = f"−{len(v.faltan or [])}" if v.faltan else f"+{len(v.sobran or [])}"
+    elif v.estado == Verificacion.SIN_XUBIO:
+        texto = str(v.en_afip)
+    elif v.estado == Verificacion.ERROR:
+        texto = "!"
+    elif v.estado == Verificacion.ESPERANDO_LIBRO:
+        texto = "…"
+    return {"clase": v.estado, "texto": texto, "tip": "\n".join(lineas)}
 
 
 def create_app(session_factory: Callable[[], Session] | None = None, testing: bool = False) -> Flask:
@@ -130,7 +186,6 @@ def create_app(session_factory: Callable[[], Session] | None = None, testing: bo
         formatear_cuit=formatear_cuit,
         MEDIOS_VENTAS=MEDIOS_VENTAS,
         MEDIOS_COMPRAS=MEDIOS_COMPRAS,
-        COMPRAS_SOLO_LECTURA=COMPRAS_SOLO_LECTURA,
     )
 
     # --- vistas ---
@@ -164,6 +219,35 @@ def create_app(session_factory: Callable[[], Session] | None = None, testing: bo
             automatizados=sum(1 for f in filas if f["c"].activo),
         )
 
+    @app.get("/monitoreo")
+    def monitoreo():
+        hoy = dt.date.today()
+        try:
+            anio = int(request.args.get("anio") or hoy.year)
+        except ValueError:
+            anio = hoy.year
+        with session_factory() as s:
+            clientes = list(s.scalars(select(Cliente).order_by(Cliente.razon_social)))
+            verifs = {
+                (v.cliente_id, v.periodo, v.tipo): v
+                for v in s.scalars(select(Verificacion).where(Verificacion.periodo.like(f"{anio}-%")))
+            }
+            filas = []
+            for c in clientes:
+                celdas = {"ventas": [], "compras": []}
+                for mes in range(1, 13):
+                    periodo = f"{anio}-{mes:02d}"
+                    cerrado = (dt.date(anio, mes, 1) + dt.timedelta(days=32)).replace(day=1) <= hoy
+                    for tipo in celdas:
+                        v = verifs.get((c.id, periodo, tipo))
+                        celdas[tipo].append(_celda(v, cerrado, tipo, mes, anio))
+                filas.append({"c": c, "celdas": celdas})
+            s.expunge_all()
+        return render_template(
+            "monitoreo.html", filas=filas, anio=anio, meses=MESES,
+            ultima=max((v.verificado_en for v in verifs.values()), default=None),
+        )
+
     @app.post("/cliente/<cuit>")
     def guardar(cuit: str):
         with session_factory() as s:
@@ -175,9 +259,8 @@ def create_app(session_factory: Callable[[], Session] | None = None, testing: bo
 
             if fuente_ventas not in MEDIOS_VENTAS:
                 return _error(f"Medio de ventas desconocido: {fuente_ventas}")
-            # Recibidos no se puede elegir desde acá, pero si ya estaba se respeta.
-            if fuente_compras not in MEDIOS_COMPRAS and fuente_compras != cliente.fuente_compras:
-                return _error("Ese medio de compras no se puede elegir desde el panel.")
+            if fuente_compras not in MEDIOS_COMPRAS:
+                return _error(f"Medio de compras desconocido: {fuente_compras}")
             try:
                 dia = int(dia_txt) if dia_txt else None
             except ValueError:

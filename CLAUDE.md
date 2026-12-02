@@ -26,7 +26,9 @@ src/afip/
 src/xubio/client.py       OAuth2, HTTP, maestros, alta de comprobantes
 src/xubio/mapeo.py        traducción AFIP -> Xubio (todo el esquema vive acá)
 src/sync.py               orquestador
-src/web/                  panel web (Flask): qué se automatiza y por qué medio
+src/web/                  panel web (Flask): configuración y monitoreo mes a mes
+src/verificacion.py       control ARCA contra Xubio, por mes (lo lee el monitoreo)
+src/afip/portal_iva.py    lectura del Libro IVA presentado (solo lectura)
 scripts/programador.py    carga diaria dentro de Docker (reemplaza a Airflow ahí)
 Dockerfile, docker-compose.yml   servicios web + programador
 airflow/dags/             DAG diario, una rama por cliente
@@ -74,6 +76,20 @@ Xubio). Si el libro de un mes no está presentado, ese mes queda esperando y
 `last_sync` no avanza: la corrida del día siguiente vuelve a mirar. Los libros
 se presentan entre el 11 y el 13, así que las compras entran unos días después
 del día 10. Solo verificado para quien se representa a sí mismo.
+
+Hoy **todos los clientes cargan compras**: `libro_iva` los que presentan Libro
+IVA en 2026, `mis_comprobantes` (todo Recibidos, sin verificar) el resto:
+monotributistas, los que no presentaron libros en 2026 y las empresas que
+entran con la clave de un representante (Portal IVA para representados no
+está verificado).
+
+**Verificación y monitoreo.** `main.py verificar` (`src/verificacion.py`)
+compara mes a mes lo que dice ARCA (Emitidos; Libro IVA o Recibidos) contra
+los listados de Xubio, por (tipo de Xubio, número con letra), y guarda el
+resultado en `verificaciones`. La pantalla `/monitoreo` del panel lo muestra
+como grilla cliente × mes, con el detalle al pasar el mouse. Los comprobantes
+sin importe neto (que Xubio no acepta) no cuentan como faltantes: se listan
+aparte. Solo lee; el programador la corre después de cada carga.
 
 > **PENDIENTE IMPORTANTE — Otros Tributos de las compras.** El CSV de ARCA trae
 > "Otros Tributos" como un único total, sin decir qué impuesto es. Hoy van todos
@@ -252,7 +268,7 @@ IVA (133 de 133 con la misma forma) y con altas por API:
 | Compras `libro_iva` (Recibidos filtrado por el libro presentado) | Verificado en vivo: agosto a octubre 2026 de un cliente concilian exacto contra Xubio |
 | Compras con IVA discriminado (inscriptos) | No implementado |
 | DAG de Airflow (`arca_xubio_sincronizacion`) | Parsea y corre; falta dejarlo como servicio |
-| 215 tests | Pasan, sin tocar la red (6 del DAG, solo con Airflow instalado) |
+| 227 tests | Pasan, sin tocar la red (6 del DAG, solo con Airflow instalado) |
 
 ### Clientes
 
@@ -355,6 +371,7 @@ python main.py probar-xubio --cuit A [--listar productos]
 python main.py analizar-xubio [--cuit A]        # qué productos usa cada uno
 python main.py representados --usuario 20XXXXXXXXX
 python main.py libro-iva --cuit A --periodo 2026-10  # lee el libro presentado
+python main.py verificar [--cuit A] [--anio 2026] [--solo-pendientes]
 python main.py scrapear --cuit A --explorar     # vuelca el DOM del portal
 
 # Operación

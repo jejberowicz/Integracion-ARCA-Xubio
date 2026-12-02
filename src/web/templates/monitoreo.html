@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Monitoreo {{ anio }}</title>
+<style>
+  :root { --fondo:#f6f7f9; --carta:#fff; --borde:#dde1e6; --texto:#1d232b; --suave:#5b6573; --acento:#2b59c3;
+          --ok:#8fd16a; --dif:#f5c84c; --error:#e86a6a; --sinx:#cfe3c4; --esp:#a9c8f0; --pend:#e9ecef; --fut:#ffffff; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--fondo); color:var(--texto); }
+  header { padding:20px 24px 4px; display:flex; flex-wrap:wrap; gap:12px; align-items:baseline; }
+  h1 { margin:0; font-size:22px; }
+  nav a { color:var(--acento); margin-right:14px; text-decoration:none; }
+  .sub { color:var(--suave); width:100%; margin:0; }
+  main { padding:8px 24px 40px; }
+  .leyenda { display:flex; flex-wrap:wrap; gap:14px; margin:8px 0 16px; color:var(--suave); font-size:13px; }
+  .leyenda span::before { content:""; display:inline-block; width:14px; height:14px; border-radius:3px; margin-right:6px; vertical-align:-2px; border:1px solid #0001; background:var(--c); }
+  .envoltura { overflow-x:auto; background:var(--carta); border:1px solid var(--borde); border-radius:10px; }
+  table { border-collapse:separate; border-spacing:3px; min-width:860px; width:100%; padding:6px; }
+  th { font-weight:600; font-size:12px; color:var(--suave); text-align:center; padding:4px; }
+  th.cliente, td.cliente { text-align:left; white-space:nowrap; }
+  td.cliente { font-weight:600; padding:6px 8px 0; font-size:13px; }
+  td.tipo { color:var(--suave); font-size:12px; padding:0 8px; white-space:nowrap; }
+  tr.sep td { height:6px; }
+  td.c { height:30px; min-width:52px; border-radius:4px; text-align:center; font-size:12px; font-weight:600; color:#1d232b; position:relative; cursor:default; border:1px solid #0000000d; }
+  .ok { background:var(--ok); } .diferencias { background:var(--dif); } .error { background:var(--error); color:#fff; }
+  .sin_xubio { background:var(--sinx); } .esperando_libro { background:var(--esp); }
+  .sin_verificar { background:var(--pend); } .futuro { background:var(--fut); border:1px dashed var(--borde); }
+  td.c:hover::after { content:attr(data-tip); white-space:pre-line; position:absolute; z-index:10; left:50%; top:100%; transform:translateX(-50%); margin-top:6px;
+    background:#1d232b; color:#fff; font-weight:400; text-align:left; padding:8px 10px; border-radius:6px; min-width:240px; max-width:360px; box-shadow:0 4px 14px #0003; }
+  td.c:nth-last-child(-n+3):hover::after { left:auto; right:0; transform:none; }
+  .nota { font-size:12px; color:var(--suave); margin-top:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Monitoreo {{ anio }}</h1>
+  <nav><a href="{{ url_for('index') }}">Configuración</a><a href="?anio={{ anio - 1 }}">← {{ anio - 1 }}</a><a href="?anio={{ anio + 1 }}">{{ anio + 1 }} →</a></nav>
+  <p class="sub">Cada recuadro compara lo que dice ARCA con lo que hay en Xubio. Pasá el mouse para ver el detalle.
+  {% if ultima %}Última verificación: {{ ultima|fecha }}.{% endif %}</p>
+</header>
+<main>
+  <div class="leyenda">
+    <span style="--c:var(--ok)">Coincide (número = comprobantes)</span>
+    <span style="--c:var(--dif)">Diferencias (−faltan / +sobran)</span>
+    <span style="--c:var(--esp)">Esperando Libro IVA</span>
+    <span style="--c:var(--sinx)">Sin Xubio: solo ARCA</span>
+    <span style="--c:var(--error)">Error</span>
+    <span style="--c:var(--pend)">Sin verificar</span>
+  </div>
+  <div class="envoltura">
+  <table>
+    <thead><tr><th class="cliente">Cliente</th><th></th>{% for m in meses %}<th>{{ m }}-{{ (anio|string)[2:] }}</th>{% endfor %}</tr></thead>
+    <tbody>
+    {% for f in filas %}
+      <tr><td class="cliente" colspan="14">{{ f.c.razon_social }} <span style="color:var(--suave);font-weight:400">{{ formatear_cuit(f.c.cuit) }}</span></td></tr>
+      {% for tipo in ['ventas', 'compras'] %}
+      <tr>
+        <td></td><td class="tipo">{{ tipo }}</td>
+        {% for celda in f.celdas[tipo] %}<td class="c {{ celda.clase }}" data-tip="{{ celda.tip }}">{{ celda.texto }}</td>{% endfor %}
+      </tr>
+      {% endfor %}
+      <tr class="sep"><td colspan="14"></td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p class="nota">Se actualiza con <code>main.py verificar</code> y, mes a mes, después de cada carga automática.</p>
+</main>
+</body>
+</html>

@@ -82,6 +82,9 @@ def sincronizar(cuit: str, correr: Ejecutar = ejecutar, dormir: Callable[[float]
         return "falla"
 
     codigo = correr(["sync", "--cuit", cuit, "--solo-subir", "--igualmente"]).returncode
+    # Después de cargar, se controla contra ARCA para la pantalla de monitoreo.
+    # Solo lee; si falla no cambia el resultado de la carga.
+    correr(["verificar", "--cuit", cuit, "--solo-pendientes"])
     if codigo == 0:
         return "ok"
     return "requiere_atencion" if codigo == SALIDA_REQUIERE_ATENCION else "falla"

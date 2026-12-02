@@ -63,12 +63,34 @@ def test_avisa_lo_que_falta_al_activar(web):
     assert "le falta Clave Fiscal" in r.get_data(as_text=True)
 
 
-def test_no_deja_elegir_recibidos_para_compras(web, fabrica):
+def test_se_puede_cargar_compras_sin_verificar(web, fabrica):
     web.post("/cliente/30712345671", data={
         "csrf": _csrf(web), "fuente_ventas": "mis_comprobantes",
         "fuente_compras": "mis_comprobantes", "dia": "10",
     })
+    assert _cliente(fabrica).fuente_compras == FuenteCompras.MIS_COMPROBANTES
+
+
+def test_medio_de_compras_desconocido_no_se_guarda(web, fabrica):
+    web.post("/cliente/30712345671", data={
+        "csrf": _csrf(web), "fuente_ventas": "mis_comprobantes",
+        "fuente_compras": "cualquiera", "dia": "10",
+    })
     assert _cliente(fabrica).fuente_compras == FuenteCompras.NINGUNA
+
+
+def test_monitoreo_muestra_la_grilla_con_detalle(web, fabrica):
+    from src.database.models import Verificacion
+    with fabrica() as s:
+        c = s.scalar(select(Cliente))
+        s.add(Verificacion(cliente_id=c.id, periodo="2026-01", tipo="ventas", estado="diferencias",
+                           origen="emitidos", en_afip=5, en_xubio=4, faltan=["C-00001-00000005"]))
+        s.commit()
+    html = web.get("/monitoreo?anio=2026").get_data(as_text=True)
+    assert "ene-26" in html and "dic-26" in html
+    assert 'class="c diferencias"' in html
+    assert "Faltan en Xubio (1): C-00001-00000005" in html
+    assert "En ARCA: 5" in html
 
 
 def test_dia_fuera_de_rango_no_se_guarda(web, fabrica):

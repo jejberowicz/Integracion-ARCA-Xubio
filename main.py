@@ -1243,6 +1243,33 @@ def calendario(cuits: tuple[str, ...], dia: int | None) -> None:
             click.echo(f"  {cliente.razon_social[:38]:<38} {cuando}")
 
 
+@cli.command("verificar")
+@click.option("--cuit", "cuits", multiple=True, help="Repetible. Vacío = todos los que tienen Clave Fiscal.")
+@click.option("--anio", type=int, default=lambda: dt.date.today().year, show_default="año en curso")
+@click.option("--solo-pendientes", is_flag=True, help="Saltear los meses que ya dieron bien.")
+def verificar(cuits: tuple[str, ...], anio: int, solo_pendientes: bool) -> None:
+    """Compara mes a mes lo que dice ARCA con lo que hay en Xubio (solo lee).
+
+    El resultado se ve en la pantalla de monitoreo del panel.
+    """
+    from src.verificacion import verificar_cliente
+
+    with get_session() as session:
+        if cuits:
+            clientes = [c for c in (_buscar_cliente(session, x) for x in cuits) if c]
+        else:
+            clientes = [
+                c for c in session.query(Cliente).order_by(Cliente.razon_social)
+                if c.clave_fiscal_password
+            ]
+        for cliente in clientes:
+            click.echo(f"{cliente.razon_social[:40]:<40} verificando {anio}...")
+            cuenta = verificar_cliente(session, cliente, anio, solo_pendientes=solo_pendientes)
+            session.commit()
+            resumen = ", ".join(f"{k.replace('_', ' ')}: {v}" for k, v in sorted(cuenta.items()))
+            click.echo(f"  {resumen or 'nada para verificar'}")
+
+
 @cli.command("libro-iva")
 @click.option("--cuit", required=True)
 @click.option("--periodo", "periodos", multiple=True, required=True,

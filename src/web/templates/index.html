@@ -52,6 +52,7 @@
 <body>
 <header>
   <h1>Carga automática ARCA → Xubio</h1>
+  <p><a href="{{ url_for('monitoreo') }}" style="color:var(--acento)">Ver monitoreo mes a mes →</a></p>
   <p>{{ automatizados }} de {{ filas|length }} clientes con carga automática. Se cargan los meses cerrados, el día elegido de cada mes.</p>
 </header>
 <main>
@@ -114,9 +115,6 @@
               {% for valor, nombre in MEDIOS_COMPRAS.items() %}
                 <option value="{{ valor }}" {{ 'selected' if c.fuente_compras == valor }}>{{ nombre }}</option>
               {% endfor %}
-              {% if c.fuente_compras in COMPRAS_SOLO_LECTURA %}
-                <option value="{{ c.fuente_compras }}" selected>{{ COMPRAS_SOLO_LECTURA[c.fuente_compras] }}</option>
-              {% endif %}
             </select>
             {% if c.fuente_compras == 'libro_iva' %}<div class="nota">Se suben recién cuando el libro del mes está presentado.</div>{% endif %}
           </td>

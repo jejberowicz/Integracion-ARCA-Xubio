@@ -23,6 +23,8 @@ class Falso:
         self.llamadas.append(args)
         if args[0] == "clientes-hoy":
             return subprocess.CompletedProcess(args, 0, self.hoy + "\n", "")
+        if args[0] == "verificar":
+            return subprocess.CompletedProcess(args, 0, "", "")
         clave = "subir" if "--solo-subir" in args else "descargar"
         return subprocess.CompletedProcess(args, self.codigos[clave].pop(0), "", "")
 
@@ -34,7 +36,7 @@ def nada(_):
 def test_todo_bien_descarga_y_sube():
     f = Falso({"descargar": [0], "subir": [0]})
     assert programador.sincronizar("30712345671", f, nada) == "ok"
-    assert len(f.llamadas) == 2
+    assert [x[0] for x in f.llamadas] == ["sync", "sync", "verificar"]
 
 
 def test_la_descarga_se_reintenta():
