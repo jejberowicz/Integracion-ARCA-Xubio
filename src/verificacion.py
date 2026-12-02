@@ -250,16 +250,28 @@ def verificar_cliente(
         periodo = _periodo(anio_m, mes)
         inicio, fin = _limites(anio_m, mes)
 
-        # Ventas
+        # Ventas: contra el Libro IVA presentado si está; si no, contra Emitidos.
         try:
-            afip = arca.ventas(anio_m, mes)
+            emitidos = arca.ventas(anio_m, mes)
+            libro = libros.get(periodo) if con_libro else None
+            nota = None
+            if libro is not None and libro.ventas is not None:
+                afip = [clave_afip(int(x["tipo_cbte"]), int(x["pto_vta"]), int(x["nro"])) for x in libro.ventas]
+                origen = "libro_iva"
+                if sorted(afip) != sorted(emitidos):
+                    dif = comparar(emitidos, afip)
+                    nota = (f"Ojo: Mis Comprobantes tiene {len(emitidos)} y el libro {len(afip)}"
+                            + (f"; no están en el libro: {', '.join(dif.faltan[:5])}" if dif.faltan else "")
+                            + (f"; no están en Emitidos: {', '.join(dif.sobran[:5])}" if dif.sobran else ""))
+            else:
+                afip, origen = emitidos, "emitidos"
             comp = None
             if hay_xubio:
                 from src.xubio.client import RUTA_COMPROBANTE_VENTA
 
                 comp = comparar(afip, [clave_xubio(i) for i in listar_xubio(xubio.get, RUTA_COMPROBANTE_VENTA, inicio, fin)])
             datos = _resultado(comp, len(afip), hay_xubio)
-            _guardar(session, cliente, periodo, "ventas", origen="emitidos", **datos)
+            _guardar(session, cliente, periodo, "ventas", origen=origen, detalle=nota, **datos)
         except Exception as exc:
             datos = {"estado": Verificacion.ERROR}
             _guardar(session, cliente, periodo, "ventas", estado=Verificacion.ERROR, detalle=str(exc)[:1000])

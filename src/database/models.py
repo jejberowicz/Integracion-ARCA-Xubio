@@ -348,6 +348,10 @@ class LibroIVAPresentado(Base):
     cantidad: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     #: Lista de {tipo_cbte, pto_vta, nro, emisor_cuit, fecha, total, emisor_nombre}.
     compras: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
+    #: Las ventas del mismo libro (emisor_* es el comprador). Vacío en los libros
+    #: leídos antes de que se guardaran las ventas: se vuelven a leer.
+    ventas: Mapped[list | None] = mapped_column(JSONType)
+    cantidad_ventas: Mapped[int | None] = mapped_column(Integer)
     leido_en: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )

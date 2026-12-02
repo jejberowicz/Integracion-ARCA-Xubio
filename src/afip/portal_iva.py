@@ -45,8 +45,12 @@ NOMBRE_SERVICIO = "Portal IVA"
 
 # Columnas del DataTable de compras (los encabezados vienen repetidos y no
 # sirven para ubicarlas; verificado con cuatro libros reales).
-COL_FECHA, COL_TIPO, COL_PTO_VTA, COL_NRO = 0, 1, 3, 4
+# El listado de ventas tiene las mismas posiciones: en la 11 y la 12 va el
+# comprador en vez del vendedor.
+COL_FECHA, COL_TIPO, COL_PTO_VTA, COL_NRO, COL_NRO_HASTA = 0, 1, 3, 4, 5
 COL_CUIT_VENDEDOR, COL_NOMBRE_VENDEDOR, COL_TOTAL = 11, 12, 23
+#: Una fila de ventas puede agrupar un rango de tickets: se expande hasta este tope.
+TOPE_RANGO = 5000
 
 #: Un período del listado es "MM/AAAA" solo, nunca parte de una fecha.
 _PERIODO = re.compile(r"(?<![\d/])(\d{2})/(\d{4})(?![\d/])")
@@ -120,6 +124,8 @@ class LibroIVA:
     presentado_el: dt.date | None
     secuencia: str
     compras: list[CompraLibro] = field(default_factory=list)
+    #: Las ventas del mismo libro. La contraparte (emisor_*) es el comprador.
+    ventas: list[CompraLibro] = field(default_factory=list)
 
 
 # --- lógica pura (testeable sin navegador) ---
@@ -179,22 +185,33 @@ def _fecha(valor) -> dt.date | None:
     return dt.date(a, mes, d)
 
 
-def parsear_compras(filas: list[list]) -> list[CompraLibro]:
-    """Convierte las filas del DataTable de compras en CompraLibro."""
+def parsear_compras(filas: list[list], expandir_rangos: bool = False) -> list[CompraLibro]:
+    """Convierte las filas del DataTable (compras o ventas) en CompraLibro.
+
+    Con ``expandir_rangos`` una fila "Número Desde / Número Hasta" (tickets
+    agrupados en las ventas) da un comprobante por número.
+    """
     compras = []
     for fila in filas:
         try:
-            compras.append(
-                CompraLibro(
-                    tipo_cbte=_entero(fila[COL_TIPO]),
-                    pto_vta=_entero(fila[COL_PTO_VTA]),
-                    nro=_entero(fila[COL_NRO]),
-                    emisor_cuit=normalizar_cuit(fila[COL_CUIT_VENDEDOR]) or "",
-                    fecha=_fecha(fila[COL_FECHA]),
-                    total=_importe(fila[COL_TOTAL]),
-                    emisor_nombre=str(fila[COL_NOMBRE_VENDEDOR] or "").strip(),
+            desde = _entero(fila[COL_NRO])
+            hasta = desde
+            if expandir_rangos and len(fila) > COL_NRO_HASTA and fila[COL_NRO_HASTA] not in (None, ""):
+                hasta = max(desde, _entero(fila[COL_NRO_HASTA]))
+                if hasta - desde > TOPE_RANGO:
+                    raise ValueError(f"rango {desde}-{hasta} demasiado grande")
+            for nro in range(desde, hasta + 1):
+                compras.append(
+                    CompraLibro(
+                        tipo_cbte=_entero(fila[COL_TIPO]),
+                        pto_vta=_entero(fila[COL_PTO_VTA]),
+                        nro=nro,
+                        emisor_cuit=normalizar_cuit(fila[COL_CUIT_VENDEDOR]) or "",
+                        fecha=_fecha(fila[COL_FECHA]),
+                        total=_importe(fila[COL_TOTAL]) if hasta == desde else None,
+                        emisor_nombre=str(fila[COL_NOMBRE_VENDEDOR] or "").strip(),
+                    )
                 )
-            )
         except (IndexError, ValueError) as exc:
             raise ErrorPortalIVA(
                 f"Una fila del Libro IVA no tiene la forma esperada ({exc}). "
@@ -388,13 +405,29 @@ class PortalIVA:
             diag.volcar(vista, "portal-iva-vista")
             raise ErrorPortalIVA(f"La vista abierta no es la del período {etiqueta}.")
 
-        # El enlace a las compras está en un menú plegado: se navega a su URL.
-        enlace = vista.locator("a", has_text="Comprobantes de Compras").first
-        href = enlace.get_attribute("href")
-        if not href or "verCompras" not in href:
-            diag.volcar(vista, "portal-iva-sin-compras")
-            raise ErrorPortalIVA("No se encontró el listado de compras del libro.")
-        vista.goto(urljoin(vista.url, href))
+        # Los listados están en un menú plegado: se navega a sus URL, primero
+        # compras y después ventas, en la misma sesión del visor.
+        hrefs: dict[str, str] = {}
+        for texto, href in vista.locator("a").evaluate_all(
+            "els => els.map(e => [e.innerText.trim(), e.getAttribute('href') || ''])"
+        ):
+            hrefs.setdefault(texto, href)
+        base = vista.url
+        compras = parsear_compras(self._tabla(vista, base, hrefs, "Comprobantes de Compras", "verCompras", diag))
+        ventas = parsear_compras(
+            self._tabla(vista, base, hrefs, "Comprobantes de Ventas", "verVentas", diag),
+            expandir_rangos=True,
+        )
+        log.info("Libro IVA %s: %s compras, %s ventas", etiqueta, len(compras), len(ventas))
+        return LibroIVA(periodo, elegida.presentado_el, elegida.secuencia, compras, ventas)
+
+    def _tabla(self, vista, base: str, hrefs: dict, texto_enlace: str, pagina: str, diag: Diagnostico) -> list[list]:
+        """Navega a un listado del visor y devuelve las filas de su DataTable."""
+        href = hrefs.get(texto_enlace)
+        if not href or pagina not in href:
+            diag.volcar(vista, "portal-iva-sin-listado")
+            raise ErrorPortalIVA(f"No se encontró '{texto_enlace}' en el libro.")
+        vista.goto(urljoin(base, href))
         vista.wait_for_load_state("networkidle")
         try:
             vista.wait_for_function(
@@ -404,12 +437,8 @@ class PortalIVA:
             )
         except Exception:
             pass  # el chequeo de abajo da el error con diagnóstico
-
         tablas = vista.evaluate(_JS_DATATABLE)
         if len(tablas) != 1:
             diag.volcar(vista, "portal-iva-tablas")
-            raise ErrorPortalIVA(f"Se esperaba una tabla de compras y hay {len(tablas)}.")
-
-        compras = parsear_compras(tablas[0])
-        log.info("Libro IVA %s: %s compras", etiqueta, len(compras))
-        return LibroIVA(periodo, elegida.presentado_el, elegida.secuencia, compras)
+            raise ErrorPortalIVA(f"Se esperaba una tabla en '{texto_enlace}' y hay {len(tablas)}.")
+        return tablas[0]

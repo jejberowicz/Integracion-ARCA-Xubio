@@ -154,3 +154,21 @@ def test_error_de_arca_queda_registrado(session):
 
     verificar_cliente(session, c, 2026, hoy=dt.date(2026, 2, 3), arca=ArcaRota())
     assert {v.estado for v in session.query(Verificacion)} == {Verificacion.ERROR}
+
+
+def test_ventas_se_comparan_contra_el_libro_y_avisan_si_emitidos_difiere(session):
+    c = Cliente(cuit="20123456786", razon_social="PEREZ", clave_fiscal_usuario="20123456786",
+                clave_fiscal_password="x", xubio_client_id="1", xubio_secret_id="s",
+                fuente_compras=FuenteCompras.LIBRO_IVA, config_xubio={})
+    session.add(c); session.flush()
+    session.add(LibroIVAPresentado(
+        cliente_id=c.id, periodo="2026-01", cantidad=0, compras=[], cantidad_ventas=1,
+        ventas=[{"tipo_cbte": 11, "pto_vta": 1, "nro": 1, "emisor_cuit": "", "fecha": None, "total": None}],
+    ))
+    session.flush()
+    arca = ArcaFalsa(ventas=[cbte(dt.date(2026, 1, 5), 1), cbte(dt.date(2026, 1, 6), 2)], recibidas=[])
+    xubio = XubioFalso(ventas=[item("2026-01-05", "C-00001-00000001")], compras=[])
+    verificar_cliente(session, c, 2026, hoy=dt.date(2026, 2, 3), arca=arca, xubio=xubio, portal=object())
+    v = session.query(Verificacion).filter_by(tipo="ventas").one()
+    assert v.origen == "libro_iva" and v.estado == Verificacion.OK
+    assert "no están en el libro: C-00001-00000002" in v.detalle

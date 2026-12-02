@@ -456,7 +456,16 @@ def conciliar_con_libro(
     ``last_sync`` no avanza, así que se vuelve a mirar en la próxima corrida.
     """
     meses = meses_cerrados(desde, hasta, hoy)
-    a_leer = [m for m in meses if _periodo(*m) in periodos_sin_libro(session, cliente, desde, hasta, hoy)]
+    leidos = {
+        l.periodo: l for l in session.scalars(
+            select(LibroIVAPresentado).where(
+                LibroIVAPresentado.cliente_id == cliente.id,
+                LibroIVAPresentado.periodo.in_([_periodo(*m) for m in meses]),
+            )
+        )
+    }
+    # Faltan los no leídos y los leídos antes de que se guardaran las ventas.
+    a_leer = [m for m in meses if _periodo(*m) not in leidos or leidos[_periodo(*m)].ventas is None]
     if a_leer:
         if portal is None:
             from src.afip.portal_iva import PortalIVA
@@ -465,16 +474,16 @@ def conciliar_con_libro(
         for (anio, mes), leido in portal.libros_de_compras(cliente, a_leer).items():
             if leido is None:
                 continue
-            session.add(
-                LibroIVAPresentado(
-                    cliente_id=cliente.id,
-                    periodo=_periodo(anio, mes),
-                    presentado_el=leido.presentado_el,
-                    secuencia=leido.secuencia,
-                    cantidad=len(leido.compras),
-                    compras=[c.a_dict() for c in leido.compras],
-                )
+            registro = leidos.get(_periodo(anio, mes)) or LibroIVAPresentado(
+                cliente_id=cliente.id, periodo=_periodo(anio, mes)
             )
+            registro.presentado_el = leido.presentado_el
+            registro.secuencia = leido.secuencia
+            registro.cantidad = len(leido.compras)
+            registro.compras = [c.a_dict() for c in leido.compras]
+            registro.cantidad_ventas = len(leido.ventas)
+            registro.ventas = [c.a_dict() for c in getattr(leido, "ventas", [])]
+            session.add(registro)
         session.flush()
 
     libros = {

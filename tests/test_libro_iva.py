@@ -173,3 +173,10 @@ def test_last_sync_no_avanza_mientras_falta_el_libro(session, cliente, monkeypat
     r = sincronizar_cliente(session, cliente, dt.date(2026, 11, 1), dt.date(2026, 11, 30))
     assert r.ok and cliente.last_sync is None
     assert "esperando Libro IVA de 2026-11" in r.resumen()
+
+
+def test_ventas_agrupadas_en_rango_se_expanden():
+    fila = ["01/10/2026", "6", None, "2", "100", "103"] + [None] * 5 + ["", "CONSUMIDOR FINAL"] + [None] * 10 + ["400.00"]
+    ventas = parsear_compras([fila], expandir_rangos=True)
+    assert [v.nro for v in ventas] == [100, 101, 102, 103]
+    assert parsear_compras([fila])[0].nro == 100  # sin expandir: una sola
