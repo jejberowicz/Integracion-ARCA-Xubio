@@ -377,6 +377,19 @@ acordarse.
 **WSFEv1 no lee los comprobantes hechos desde Comprobantes en Línea.** Ver la
 sección siguiente: es una limitación de AFIP, no del programa.
 
+## Sin Docker: `make run`
+
+En esta misma máquina (WSL), con el `.venv` del proyecto:
+
+```bash
+make run          # panel (http://localhost:8080) + carga diaria; Ctrl+C corta los dos
+make panel        # solo el panel
+make ahora        # una pasada de la carga ya mismo
+```
+
+Hace falta `WEB_PASSWORD` en el `.env`. La carga diaria corre mientras la
+terminal esté abierta; para dejarla siempre prendida, usar Docker.
+
 ## Docker: panel web y carga automática
 
 Es la forma recomendada de dejarlo andando. Levanta dos contenedores con la
