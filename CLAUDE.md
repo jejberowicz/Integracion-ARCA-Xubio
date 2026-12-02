@@ -282,9 +282,7 @@ cambió: el DAG llama a `main.py` por subprocess, igual que hacía el shell.
 1. **`alta-masiva` ignora la columna `fuente` de la planilla.** Decía `wsfe`
    para los 20 y cada `--actualizar` revertía lo configurado. Ahora los
    clientes nuevos quedan en `mis_comprobantes` y a los existentes no se les
-   cambia la fuente (solo con `cambiar-fuente`). Cada
-   `alta-masiva --actualizar` revierte a `wsfe` los clientes que se hayan
-   pasado a `mis_comprobantes`. Hay que corregir la planilla.
+   cambia la fuente (solo con `cambiar-fuente`).
 2. **Excel rompe los identificadores largos.** El `client_id` de Xubio tiene 99
    dígitos; si la celda no está en formato Texto, Excel lo guarda como
    `5,51E+98` y el valor **se pierde**. `alta-masiva` lo detecta y rechaza la
