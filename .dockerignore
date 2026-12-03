@@ -1,0 +1,10 @@
+.git
+.venv
+.venv-airflow
+airflow
+data
+.certs
+.env
+**/__pycache__
+*.pyc
+tests

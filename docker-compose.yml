@@ -1,14 +1,53 @@
+# Panel web + programador diario. Uso:
+#   docker compose up -d --build
+#   abrir http://localhost:8080  (usuario y contraseña del .env)
+#
+# Los dos servicios comparten la base (data/clientes.db) y los certificados.
+# Nada se publica fuera de esta máquina: el puerto se ata a 127.0.0.1. Para
+# abrirlo a la red del estudio, cambiar a "8080:8080" (ver README).
+
+x-comun: &comun
+  build: .
+  image: carga-datos-arca
+  restart: unless-stopped
+  env_file: .env
+  environment:
+    DATABASE_URL: ${DATABASE_URL_DOCKER:-sqlite:////app/data/clientes.db}
+    DOWNLOADS_PATH: /app/data/descargas
+    BASE_CERTS_PATH: /app/.certs
+  volumes:
+    - ./data:/app/data
+    - ./.certs:/app/.certs
+
 services:
+  web:
+    <<: *comun
+    container_name: arca_xubio_web
+    ports:
+      - "127.0.0.1:${WEB_PUERTO:-8080}:8080"
+    command: >
+      sh -c "python main.py init-db &&
+             gunicorn --bind 0.0.0.0:8080 --workers 2 'src.web.app:main()'"
+
+  programador:
+    <<: *comun
+    container_name: arca_xubio_programador
+    depends_on:
+      - web
+    command: ["python", "scripts/programador.py"]
+
+  # Postgres opcional (hoy se usa SQLite). Se levanta con:
+  #   docker compose --profile postgres up -d
+  # y DATABASE_URL_DOCKER=postgresql+psycopg2://usuario:clave@db:5432/base
   db:
     image: postgres:15
+    profiles: ["postgres"]
     container_name: afip_xubio_db
     restart: always
     environment:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
       POSTGRES_DB: ${DB_NAME}
-    ports:
-      - "${DB_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:

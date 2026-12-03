@@ -210,3 +210,44 @@ def test_last_sync_con_zona_horaria_no_rompe():
         dia=10, ultima=dt.datetime(2026, 8, 10, 7, 0, tzinfo=dt.timezone.utc)
     )
     assert not corresponde_sincronizar(cliente, dt.date(2026, 8, 11))
+
+
+# --- Período que cubre cada corrida ---
+
+from src.sync import rango_por_defecto  # noqa: E402
+
+
+def test_con_dia_se_carga_el_mes_cerrado_anterior():
+    # El 10 de noviembre se carga octubre entero, y nada de noviembre.
+    cliente = con_calendario(dia=10, ultima=dt.datetime(2026, 10, 10, 7, 0))
+    assert rango_por_defecto(cliente, hoy=dt.date(2026, 11, 10)) == (
+        dt.date(2026, 10, 1), dt.date(2026, 10, 31)
+    )
+
+
+def test_con_dia_y_sin_sync_previo_se_carga_el_mes_anterior():
+    cliente = con_calendario(dia=10)
+    assert rango_por_defecto(cliente, hoy=dt.date(2027, 1, 12)) == (
+        dt.date(2026, 12, 1), dt.date(2026, 12, 31)
+    )
+
+
+def test_con_dia_un_mes_perdido_se_recupera_en_la_misma_corrida():
+    # El último sync fue el 10/09 (cubrió agosto): octubre no se corrió nunca.
+    cliente = con_calendario(dia=10, ultima=dt.datetime(2026, 9, 10, 7, 0))
+    assert rango_por_defecto(cliente, hoy=dt.date(2026, 11, 10)) == (
+        dt.date(2026, 9, 1), dt.date(2026, 10, 31)
+    )
+
+
+def test_con_dia_el_mes_en_curso_no_se_toca_aunque_haya_sync_en_el_mes():
+    cliente = con_calendario(dia=10, ultima=dt.datetime(2026, 11, 26, 7, 0))
+    desde, hasta = rango_por_defecto(cliente, hoy=dt.date(2026, 11, 27))
+    assert hasta == dt.date(2026, 10, 31)
+
+
+def test_sin_dia_va_desde_el_ultimo_sync_hasta_hoy():
+    cliente = con_calendario(ultima=dt.datetime(2026, 8, 20, 7, 0))
+    assert rango_por_defecto(cliente, hoy=dt.date(2026, 8, 25)) == (
+        dt.date(2026, 8, 19), dt.date(2026, 8, 25)
+    )

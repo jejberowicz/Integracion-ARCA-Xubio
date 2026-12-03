@@ -1,7 +1,9 @@
 """La planilla completa datos sobre clientes ya cargados sin pisar lo que hay."""
 import pytest
 
-from main import _actualizar_cliente, _detectar_corrupcion_excel, _validar_coherencia
+from main import (
+    _actualizar_cliente, _detectar_corrupcion_excel, _falta_clave_fiscal, _validar_coherencia,
+)
 from src.database.models import Cliente, FuenteCompras, FuenteVentas
 from src.security import crypto
 
@@ -115,10 +117,12 @@ def test_cambiar_a_wsfe_completa_las_rutas_de_certificados():
     assert cliente.crt_path == "30712345671.crt"
 
 
-def test_coherencia_rechaza_mis_comprobantes_sin_clave():
+def test_sin_clave_no_es_error_pero_se_avisa():
+    # Todos los clientes van por mis_comprobantes desde el alta; la clave se
+    # carga después.
     cliente = hacer_cliente()
-    problema = _validar_coherencia(cliente, {"fuente": "mis_comprobantes"}, "mis_comprobantes")
-    assert problema and "clave_fiscal_password" in problema
+    assert _validar_coherencia(cliente, {}, "mis_comprobantes") is None
+    assert "Clave Fiscal" in _falta_clave_fiscal(cliente, {})
 
 
 def test_coherencia_acepta_si_la_clave_ya_estaba_cargada():
@@ -129,10 +133,18 @@ def test_coherencia_acepta_si_la_clave_ya_estaba_cargada():
     assert _validar_coherencia(cliente, {}, "mis_comprobantes") is None
 
 
-def test_coherencia_exige_el_usuario_cuando_el_cliente_es_empresa():
+def test_empresa_sin_usuario_se_avisa_que_falta_el_representante():
     cliente = hacer_cliente(cuit="30712345671", clave_fiscal_password="cifrado")
-    problema = _validar_coherencia(cliente, {}, "mis_comprobantes")
-    assert problema and "persona física que la representa" in problema
+    assert _validar_coherencia(cliente, {}, "mis_comprobantes") is None
+    assert "persona física que la representa" in _falta_clave_fiscal(cliente, {})
+
+
+def test_con_clave_y_usuario_no_hay_aviso():
+    cliente = hacer_cliente(
+        cuit="20123456786", clave_fiscal_usuario="20123456786",
+        clave_fiscal_password="cifrado",
+    )
+    assert _falta_clave_fiscal(cliente, {}) is None
 
 
 def test_coherencia_rechaza_un_usuario_que_es_empresa():

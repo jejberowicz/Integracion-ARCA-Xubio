@@ -26,6 +26,11 @@ src/afip/
 src/xubio/client.py       OAuth2, HTTP, maestros, alta de comprobantes
 src/xubio/mapeo.py        traducción AFIP -> Xubio (todo el esquema vive acá)
 src/sync.py               orquestador
+src/web/                  panel web (Flask): configuración y monitoreo mes a mes
+src/verificacion.py       control ARCA contra Xubio, por mes (lo lee el monitoreo)
+src/afip/portal_iva.py    lectura del Libro IVA presentado (solo lectura)
+scripts/programador.py    carga diaria dentro de Docker (reemplaza a Airflow ahí)
+Dockerfile, docker-compose.yml   servicios web + programador
 airflow/dags/             DAG diario, una rama por cliente
 scripts/airflow.sh        instalar / iniciar / probar Airflow
 ```
@@ -34,14 +39,76 @@ Flujo: ARCA → `ComprobanteNormalizado` → tabla `comprobantes_venta` → Xubi
 La fuente se elige por cliente (`clientes_afip.fuente_ventas`); el orquestador
 no sabe cuál es.
 
+**Todos los clientes van por `mis_comprobantes`**, y es lo que queda al dar de
+alta. `wsfe` (certificado + punto de venta de web service) se evaluó y **no es
+viable hoy**: ningún cliente factura desde un punto de venta de web service y
+nadie iba a abrir uno nuevo solo para esto. El código queda como posible
+adaptación a futuro. Un cliente en `mis_comprobantes` puede no tener todavía
+la Clave Fiscal: queda configurado y el sync avisa que faltan las credenciales.
+
 **Compras.** Xubio tiene su propio módulo de importación desde Portal IVA, así
 que para muchos clientes las compras no son asunto de este programa: cargarlas
 también las duplicaría. Eso se registra en `clientes_afip.fuente_compras`
 (`portal_iva_xubio` | `mis_comprobantes` | `ninguna`). `analizar-xubio` informa cuántas
 compras hay y hasta cuándo llegan, pero **no deduce el origen**: unas compras
 cargadas ayer pueden venir del módulo de Xubio o de alguien cargándolas a mano,
-y el registro no lo distingue. La decisión la toma quien conoce al cliente. La descarga de compras desde ARCA (solapa "Recibidos" del portal,
-`#btnRecibidos`) todavía **no está implementada**.
+y el registro no lo distingue. La decisión la toma quien conoce al cliente.
+
+Con `fuente_compras = mis_comprobantes`, `sync` baja también la solapa
+"Recibidos" (`#btnRecibidos`, misma pantalla y selectores que Emitidos), las
+guarda en `comprobantes_compra` y las sube a Xubio. Solo está implementado el
+modo **sin IVA** (clientes sin crédito fiscal: exentos en IVA y
+monotributistas): se configura con `mapear-compras`.
+
+> **Lo presentado en Portal IVA es sagrado.** El Libro IVA presentado es lo que
+> va a la DDJJ y después a los asientos: las compras en Xubio tienen que ser
+> **exactamente** las de ese libro. Recibidos trae de más (julio 2026 de un
+> cliente: 40 recibidas, 24 en el libro). Por eso subir todo Recibidos está
+> mal: nadie tiene que tener `fuente_compras = mis_comprobantes`.
+
+**`fuente_compras = libro_iva`** es la forma correcta (`src/afip/portal_iva.py`,
+`conciliar_con_libro` en `src/sync.py`): baja Recibidos, lee el libro
+presentado de cada mes cerrado (tabla `libros_iva`, se lee una sola vez) y
+marca `en_libro_iva` en cada compra. Solo se suben las que están en el libro;
+las otras quedan `ignorado`. Avisa (sin frenar) lo del libro que falta en
+Recibidos y lo subido a Xubio que no está en el libro (**nunca** borra de
+Xubio). Si el libro de un mes no está presentado, ese mes queda esperando y
+`last_sync` no avanza: la corrida del día siguiente vuelve a mirar. Los libros
+se presentan entre el 11 y el 13, así que las compras entran unos días después
+del día 10. Solo verificado para quien se representa a sí mismo.
+
+Hoy **todos los clientes cargan compras**: `libro_iva` los que presentan Libro
+IVA en 2026, `mis_comprobantes` (todo Recibidos, sin verificar) el resto:
+monotributistas, los que no presentaron libros en 2026 y las empresas que
+entran con la clave de un representante (Portal IVA para representados no
+está verificado).
+
+**Verificación y monitoreo.** `main.py verificar` (`src/verificacion.py`)
+compara mes a mes lo que dice ARCA (Emitidos; Libro IVA o Recibidos) contra
+los listados de Xubio, por (tipo de Xubio, número con letra), y guarda el
+resultado en `verificaciones`. La pantalla `/monitoreo` del panel lo muestra
+como grilla cliente × mes, con el detalle al pasar el mouse. Los comprobantes
+sin importe neto (que Xubio no acepta) no cuentan como faltantes: se listan
+aparte. Solo lee; el programador la corre después de cada carga.
+
+Colores del monitoreo (`color_celda` en `src/web/app.py`): **verde** cargado
+(coincide con ARCA, o cargado sin poder verificar), **amarillo** se intentó y
+hubo errores (o Xubio tiene de más), **rojo** no está cargado. El mes en curso
+y los siguientes nunca van en rojo. Sin credenciales de Xubio no hay forma de
+saber qué hay cargado: se juzga por lo que subió el programa.
+
+**Filas manuales** (`filas_manuales`, `estados_manuales`): controles que se
+marcan con un clic en el monitoreo, como un extracto bancario. Rojo: no
+tenemos el extracto; amarillo: lo tenemos y falta pasarlo; verde: pasado. Se
+agregan y quitan desde la misma pantalla. Los nombres de las filas son datos
+del cliente: viven en la base, no en el código.
+
+> **PENDIENTE IMPORTANTE — Otros Tributos de las compras.** El CSV de ARCA trae
+> "Otros Tributos" como un único total, sin decir qué impuesto es. Hoy van todos
+> a la percepción configurada ("Otras Percepciones", −130). Hay que cruzarlos
+> con **Mis Retenciones** de ARCA para cargar como **percepción de IVA** las que
+> correspondan y dejar el resto en otros tributos. Las compras a revisar son las
+> de `comprobantes_compra` con `imp_trib > 0` y `xubio_id` cargado.
 
 Base: SQLite por defecto (`DATABASE_URL` en el `.env`). El modelo también
 soporta Postgres (hay un `docker-compose.yml`), pero hoy se usa SQLite.
@@ -85,6 +152,12 @@ acá parece raro, es porque la realidad es rara.
   `a.dropdown-item`; **abre una pestaña nueva**.
 - La primera pantalla del servicio lista un panel por empresa representada
   (`a.panel`); el propio usuario aparece **dos veces**.
+- Quien **solo se representa a sí mismo** no ve la lista de empresas: el
+  servicio abre directo en el menú Emitidos/Recibidos
+  (`setearContribuyente.do?idContribuyente=0`).
+- Al entrar, el portal puede mostrar avisos que **tapan el buscador** (ej.:
+  "Registrar correo electrónico"). Se cierran con "Recordar más tarde"; si no,
+  parece que el usuario no tiene el servicio.
 - Después: `#btnEmitidos` → `#fechaEmision` (un solo campo, daterangepicker,
   formato `dd/mm/aaaa - dd/mm/aaaa`) → `#buscarComprobantes`.
 - **La descarga es un ZIP** con el CSV adentro.
@@ -96,6 +169,37 @@ acá parece raro, es porque la realidad es rara.
 - Cuidado al mapear columnas: `Imp. Neto Gravado Total` se pisa por prefijo con
   `Imp. Neto Gravado IVA 0%`, y `Total IVA` con `IVA 21%`. **La coincidencia
   exacta va primero.**
+
+### Portal IVA (Libro IVA presentado)
+
+- Se llega igual que a Mis Comprobantes: buscador del portal → "Portal IVA"
+  (abre pestaña nueva en `siapweb.cloud.afip.gob.ar/iva/#/init`).
+- **No tocar "Nueva declaración jurada"** (crea borradores) **ni RECTIFICAR**.
+  Lo de solo lectura: "Declaraciones juradas presentadas" → CONSULTAR →
+  "Libro IVA" → CONSULTAR. Lista una fila por período (formulario F2084, la
+  de sujetos exentos) con tres botones: acuse, **Ver** y Rectificar.
+- "Ver" abre `liva.afip.gob.ar/liva/jsp/vistaPrevia.do`, que tiene un botón
+  PRESENTACIÓN (no tocar). Las compras están en `verCompras.do?t=21`; el
+  enlace está en un menú plegado, así que se navega a la URL.
+- El listado es un DataTable paginado: se leen todas las filas con
+  `jQuery(tabla).DataTable().rows().data()`. Columnas útiles: 0 fecha
+  (dd/mm/aaaa), 1 tipo, 3 punto de venta, 4 número, **11 CUIT del vendedor**
+  (los nombres de columna vienen repetidos y no sirven para ubicarla),
+  23 total. El botón "CSV" de la pantalla no dispara una descarga.
+- Cada libro registra solo comprobantes con fecha de su propio período.
+- El listado de compras de un exento **no trae percepciones**.
+- Portal IVA es una aplicación de una sola página: después de cada navegación
+  hay que **esperar** a que dibuje (las tarjetas, la pestaña de "Ver", el
+  DataTable); `networkidle` no alcanza.
+- Volver a la URL de inicio deja la página en blanco: la sesión viaja en el
+  enlace del buscador del portal.
+- "Ver" **navega en la misma pestaña** al visor (`liva.afip.gob.ar`). No usar
+  `expect_page`: esperar una pestaña que no llega hace que después el visor
+  responda "El usuario no está logueado o la sesión ha expirado".
+- El visor admite **un libro por sesión**: un segundo libro en el mismo login
+  da ese mismo error. Se hace un login por período (~20 s cada uno).
+- El período de una fila se compara exacto ("07/2026" aparece también dentro
+  de la fecha de presentación "13/07/2026" de otra fila).
 
 ### Xubio
 
@@ -127,6 +231,39 @@ acá parece raro, es porque la realidad es rara.
     cotización para moneda principal no puede ser distinta de 1".
 - En Xubio la tasa de IVA es atributo del **producto**, así que hace falta un
   producto por alícuota (`config_xubio.producto_por_alicuota`).
+- La API acepta `fechaDesde`/`fechaHasta` en los listados de comprobantes (los
+  dos o ninguno: si falta uno da 406). Sin filtro devuelve una tanda recortada.
+
+### Xubio — compras
+
+Verificado contra compras reales importadas en Xubio desde el CSV de Portal
+IVA (133 de 133 con la misma forma) y con altas por API:
+
+- `comprobanteCompraBean`. Un cliente sin crédito fiscal (exento en IVA)
+  va con **un renglón sin IVA** por
+  el total menos los tributos, contra un producto de compras fijo; los
+  tributos van en `transaccionPercepcionItems`.
+- Proveedores en **`/ProveedorBean`, con mayúscula**: `/proveedorBean` da 500.
+  Como con los clientes, el listado no trae CUIT y el filtro se ignora; el CUIT
+  está en el detalle, en `cuit` (minúscula).
+- Alta de proveedor: **`categoriaFiscal` es obligatoria** ("Debe indicar la
+  categoría fiscal"). IDs: 1 inscripto, 3 consumidor final, 4 monotributista,
+  5 exento.
+- **La API ignora `puntoVenta` en el alta** de compras: queda `_____` se mande
+  como texto, como número o no se mande. El número completo queda en
+  `numeroDocumento`. La `provincia` sí se guarda (se usa la del proveedor).
+- Liquidación B (AFIP 64) es **`tipo` 17** en Xubio, con letra B en
+  `numeroDocumento` y el mismo renglón que una factura (verificado con una que
+  cargó el importador de Portal IVA de Xubio).
+- **Xubio no acepta compras con el renglón en $0** ("Debe especificar el precio
+  para el producto") ni sin renglones ("Debe especificar al menos un item").
+  Quedan afuera los comprobantes de total $0 y las notas de crédito que son
+  enteras tributo, aunque estén en el libro presentado.
+- `DELETE /comprobanteCompraBean/{id}` borra la compra (verificado: deja de
+  aparecer en el listado del día).
+- **El Libro IVA presentado es un subconjunto de Recibidos** (verificado,
+  julio a octubre de 2026 de un cliente): todo lo del libro está en
+  Recibidos, pero no al revés. Ver "Lo presentado en Portal IVA es sagrado".
 
 ---
 
@@ -135,12 +272,15 @@ acá parece raro, es porque la realidad es rara.
 | Pieza | Estado |
 |---|---|
 | Descarga por `mis_comprobantes` (scraping) | Funciona end-to-end |
-| Descarga por `wsfe` | Funciona, pero casi ningún cliente la puede usar |
+| Descarga por `wsfe` | Funciona, pero no se usa: queda como adaptación a futuro |
 | Parseo del CSV con alícuotas reales | Funciona |
 | Alta de comprobante en Xubio | **Verificado con uno real** (`transaccionid 9000001`) |
 | Protección contra duplicados en Xubio | Funciona (17 detectados como ya cargados) |
+| Compras por `mis_comprobantes` (Recibidos → Xubio) | Funciona técnicamente, pero **no usar**: sube de más (ver Portal IVA) |
+| Compras `libro_iva` (Recibidos filtrado por el libro presentado) | Verificado en vivo: agosto a octubre 2026 de un cliente concilian exacto contra Xubio |
+| Compras con IVA discriminado (inscriptos) | No implementado |
 | DAG de Airflow (`arca_xubio_sincronizacion`) | Parsea y corre; falta dejarlo como servicio |
-| 154 tests | Pasan, sin tocar la red (6 del DAG, solo con Airflow instalado) |
+| 231 tests | Pasan, sin tocar la red (6 del DAG, solo con Airflow instalado) |
 
 ### Clientes
 
@@ -165,6 +305,16 @@ representa a otras tres que **no están** en la planilla. Conviene correr
 
 ## Orquestación
 
+**Docker** (`docker compose up -d`) es la forma recomendada: un panel web
+(`src/web/app.py`) y un programador (`scripts/programador.py`) que todos los
+días corre `clientes-hoy` y la carga de cada uno, con las mismas reglas que el
+DAG (se reintenta la descarga, nunca la subida). El panel es solo otra cara de
+la base: "Ventas automáticas" es `clientes_afip.activo`, el medio de compras
+es `fuente_compras`. No ofrece compras por Recibidos (ver Portal IVA), nunca
+muestra secretos y la baja no borra nada. Detalles en el README.
+
+Airflow sigue funcionando para quien lo tenga instalado:
+
 El cron (`scripts/sincronizar.sh`) fue reemplazado por Airflow. El pipeline no
 cambió: el DAG llama a `main.py` por subprocess, igual que hacía el shell.
 
@@ -178,6 +328,11 @@ cambió: el DAG llama a `main.py` por subprocess, igual que hacía el shell.
   fallido no dice si el comprobante quedó creado igual.
 - El calendario por cliente sigue en la base (`dia_sincronizacion`), no en el
   `schedule`. El DAG corre a diario y `clientes-hoy` decide las ramas.
+- **Criterio del estudio: se cargan meses cerrados.** Con día 10, el 10 de
+  noviembre se suben ventas y compras de octubre entero, y nada de noviembre
+  (`rango_por_defecto`). Si se perdió un mes, la corrida siguiente lo recupera
+  (arranca en el mes del último sync). Sin día configurado se sigue cargando
+  hasta hoy; todos los clientes activos tienen día 10.
 - `max_active_runs=1` reemplaza al `flock`; `max_active_tasks=1` evita dos
   navegadores de Playwright a la vez y dos escritores sobre SQLite.
 - `tests/test_dag_airflow.py` se saltea solo si se corre con el intérprete del
@@ -186,9 +341,10 @@ cambió: el DAG llama a `main.py` por subprocess, igual que hacía el shell.
 
 ## Trampas conocidas
 
-1. **La columna `fuente` de la planilla dice `wsfe` para los 20.** Cada
-   `alta-masiva --actualizar` revierte a `wsfe` los clientes que se hayan
-   pasado a `mis_comprobantes`. Hay que corregir la planilla.
+1. **`alta-masiva` ignora la columna `fuente` de la planilla.** Decía `wsfe`
+   para los 20 y cada `--actualizar` revertía lo configurado. Ahora los
+   clientes nuevos quedan en `mis_comprobantes` y a los existentes no se les
+   cambia la fuente (solo con `cambiar-fuente`).
 2. **Excel rompe los identificadores largos.** El `client_id` de Xubio tiene 99
    dígitos; si la celda no está en formato Texto, Excel lo guarda como
    `5,51E+98` y el valor **se pierde**. `alta-masiva` lo detecta y rechaza la
@@ -216,6 +372,8 @@ python main.py credencial-fiscal --cuit A --cuit B --usuario 20XXXXXXXXX
 python main.py cambiar-fuente --cuit A --fuente mis_comprobantes
 python main.py mapear-producto --cuit A --alicuota 21 --producto-id N
 python main.py mapear-punto-venta --cuit A --pto-vta 1
+python main.py cambiar-fuente-compras --cuit A --fuente mis_comprobantes
+python main.py mapear-compras --cuit A --producto-id N --percepcion-id M
 python main.py activar --cuit A [--solo]
 
 # Diagnóstico (todo de solo lectura)
@@ -224,14 +382,16 @@ python main.py probar-afip --cuit A
 python main.py probar-xubio --cuit A [--listar productos]
 python main.py analizar-xubio [--cuit A]        # qué productos usa cada uno
 python main.py representados --usuario 20XXXXXXXXX
+python main.py libro-iva --cuit A --periodo 2026-10  # lee el libro presentado
+python main.py verificar [--cuit A] [--anio 2026] [--solo-pendientes]
 python main.py scrapear --cuit A --explorar     # vuelca el DOM del portal
 
 # Operación
-python main.py sync [--cuit A] [--solo-descargar|--solo-subir]
-python main.py pendientes [--cuit A]
+python main.py sync [--cuit A] [--solo-descargar|--solo-subir] [--solo-compras]
+python main.py pendientes [--cuit A] [--compras]
 python main.py clientes-hoy [--json]            # a quién le toca hoy (lo usa el DAG)
-python main.py scrapear --cuit A --desde 2026-07-01 --hasta 2026-07-31
-python main.py importar-csv --cuit A archivo.csv
+python main.py scrapear --cuit A --desde 2026-07-01 --hasta 2026-07-31 [--recibidos]
+python main.py importar-csv --cuit A [--compras] archivo.csv
 ```
 
 ---

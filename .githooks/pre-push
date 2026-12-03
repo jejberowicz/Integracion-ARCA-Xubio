@@ -2,7 +2,8 @@
 # Frena el push si algún commit lleva datos reales de clientes.
 #
 # Los datos a buscar salen de la propia base: CUIT, razones sociales, usuarios
-# de Clave Fiscal, credenciales de Xubio, CAEs e IDs de comprobantes. Nada de
+# de Clave Fiscal, credenciales de Xubio, CAEs e IDs de comprobantes, de ventas
+# y de compras (proveedores incluidos). Nada de
 # eso tiene por qué estar en el repositorio, aunque no sean contraseñas.
 #
 # Se instala con:
@@ -24,7 +25,7 @@ if ! "$PYTHON" - <<'PY' > "$PATRONES" 2>/dev/null
 import sys
 sys.path.insert(0, ".")
 from src.database.connection import get_session
-from src.database.models import Cliente, Comprobante
+from src.database.models import Cliente, Comprobante, ComprobanteCompra
 from src.utils.helpers import formatear_cuit
 
 valores = set()
@@ -33,15 +34,23 @@ with get_session() as s:
         valores |= {c.cuit, formatear_cuit(c.cuit), c.razon_social,
                     c.clave_fiscal_usuario, formatear_cuit(c.clave_fiscal_usuario),
                     c.xubio_client_id}
+        # De la configuración interesan los IDs de Xubio. Los valores sin
+        # dígitos son opciones del propio programa (p. ej. "modo": "sin_iva"),
+        # no datos del cliente, y marcarían el código que las define.
+        config = []
         for v in (c.config_xubio or {}).values():
             if isinstance(v, dict):
-                valores |= {str(x) for x in v.values()}
+                config += list(v.values())
             elif isinstance(v, list):
-                valores |= {str(x) for x in v}
+                config += v
             else:
-                valores.add(str(v))
+                config.append(v)
+        valores |= {str(x) for x in config if any(ch.isdigit() for ch in str(x))}
     for cb in s.query(Comprobante).all():
         valores |= {cb.doc_nro, cb.receptor_nombre, cb.cae, cb.xubio_id}
+    for cp in s.query(ComprobanteCompra).all():
+        valores |= {cp.emisor_cuit, formatear_cuit(cp.emisor_cuit), cp.emisor_nombre,
+                    cp.cae, cp.xubio_id}
 
 # Menos de 6 caracteres no identifica a nadie y llena de falsos positivos.
 for v in sorted(x for x in valores if x and len(str(x)) >= 6):

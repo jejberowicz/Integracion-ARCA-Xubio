@@ -70,7 +70,6 @@ def _buscar_cliente(session, cuit: str) -> Cliente | None:
 # Los secretos se cifran; el producto va adentro del JSON de configuración.
 _CAMPOS_ACTUALIZABLES = (
     ("razon_social", "razon_social", None),
-    ("fuente", "fuente_ventas", None),
     ("fuente_compras", "fuente_compras", None),
     ("ambiente", "ambiente", None),
     ("key_path", "key_path", None),
@@ -140,25 +139,29 @@ def _validar_coherencia(cliente: Cliente | None, registro: dict, fuente: str) ->
         # key_path/crt_path se deducen del CUIT si no vienen, así que siempre hay.
         return None
 
-    if not efectivo("clave_fiscal_password", "clave_fiscal_password"):
-        return (
-            "la fuente 'mis_comprobantes' necesita clave_fiscal_password "
-            "(no está en la planilla ni cargada)"
-        )
-
+    # Que falte la Clave Fiscal no impide configurar el cliente: se carga
+    # después con credencial-fiscal (ver _falta_clave_fiscal). Solo es error
+    # un dato que está y es incorrecto.
     usuario = efectivo("clave_fiscal_usuario", "clave_fiscal_usuario")
-    cuit_cliente = getattr(cliente, "cuit", None) if cliente else None
-    if not usuario and not es_persona_fisica(cuit_cliente):
-        return (
-            "falta clave_fiscal_usuario. Es una empresa, así que su propio CUIT "
-            "no sirve para entrar al portal: hay que cargar el CUIT de la "
-            "persona física que la representa"
-        )
     if usuario and not es_persona_fisica(usuario):
         return (
             f"clave_fiscal_usuario {usuario} es un CUIT de empresa. El portal de "
             "ARCA solo acepta el de una persona física (el representante)"
         )
+    return None
+
+
+def _falta_clave_fiscal(cliente: Cliente | None, registro: dict) -> str | None:
+    """Aviso (no error) para un cliente de mis_comprobantes sin Clave Fiscal."""
+    def efectivo(columna: str, atributo: str) -> Any:
+        return registro.get(columna) or (getattr(cliente, atributo, None) if cliente else None)
+
+    cuit = normalizar_cuit(registro.get("cuit") or getattr(cliente, "cuit", "") or "")
+    if not efectivo("clave_fiscal_password", "clave_fiscal_password"):
+        return "falta la Clave Fiscal (main.py credencial-fiscal)"
+    if not efectivo("clave_fiscal_usuario", "clave_fiscal_usuario") and not es_persona_fisica(cuit):
+        return ("falta clave_fiscal_usuario: es una empresa, hay que cargar el CUIT "
+                "de la persona física que la representa")
     return None
 
 
@@ -265,8 +268,9 @@ def generar_clave() -> None:
 @click.option(
     "--fuente",
     type=click.Choice(FuenteVentas.TODAS),
-    default=FuenteVentas.WSFE,
-    help="wsfe = Comprobantes en Línea (certificado); mis_comprobantes = portal ARCA.",
+    default=FuenteVentas.MIS_COMPROBANTES,
+    help="mis_comprobantes = portal ARCA (lo que se usa). wsfe = web service con "
+    "certificado: solo para un punto de venta de web service, hoy no se usa.",
 )
 @click.option("--ambiente", type=click.Choice(Ambiente.TODOS), default=Ambiente.PRODUCCION)
 @click.option("--key-path", help="Ruta al .key (solo fuente wsfe).")
@@ -329,18 +333,14 @@ def alta_cliente(
     is_flag=True,
     help="Actualizar los clientes que ya existan con los datos no vacíos de la planilla.",
 )
-@click.option(
-    "--fuente-por-defecto",
-    type=click.Choice(FuenteVentas.TODAS),
-    default=FuenteVentas.WSFE,
-    help="Fuente para las filas que no traigan la columna 'fuente'.",
-)
-def alta_masiva(
-    planilla: str, dry_run: bool, actualizar: bool, fuente_por_defecto: str
-) -> None:
+def alta_masiva(planilla: str, dry_run: bool, actualizar: bool) -> None:
     """Da de alta varios clientes desde un .xlsx o .csv.
 
-    Columnas mínimas: RAZON SOCIAL y CUIT. Opcionales: fuente, ambiente,
+    Los clientes nuevos quedan con fuente mis_comprobantes, aunque la planilla
+    diga otra cosa, y a los existentes no se les cambia la fuente: eso se hace
+    solo con cambiar-fuente. La falta de Clave Fiscal no frena el alta.
+
+    Columnas mínimas: RAZON SOCIAL y CUIT. Opcionales: ambiente,
     key_path, crt_path, clave_fiscal_usuario, clave_fiscal_password,
     xubio_client_id, xubio_secret, producto_xubio_id.
 
@@ -354,6 +354,7 @@ def alta_masiva(
         raise click.ClickException("La planilla no tiene filas con razón social y CUIT.")
 
     altas, omitidos, actualizados, errores = 0, 0, 0, []
+    sin_clave: list[str] = []
 
     with get_session() as session:
         for registro in registros:
@@ -366,14 +367,9 @@ def alta_masiva(
 
             existente = _buscar_cliente(session, cuit)
 
-            fuente = (
-                registro.get("fuente")
-                or (existente.fuente_ventas if existente else None)
-                or fuente_por_defecto
-            ).strip().lower()
-            if fuente not in FuenteVentas.TODAS:
-                errores.append(f"{razon}: fuente desconocida {fuente!r}")
-                continue
+            # La columna 'fuente' de la planilla se ignora a propósito: decía
+            # 'wsfe' para todos y cada actualización revertía lo configurado.
+            fuente = existente.fuente_ventas if existente else FuenteVentas.MIS_COMPROBANTES
 
             problema = _detectar_corrupcion_excel(registro) or _validar_coherencia(
                 existente, registro, fuente
@@ -381,6 +377,10 @@ def alta_masiva(
             if problema:
                 errores.append(f"{razon}: {problema}")
                 continue
+            if fuente == FuenteVentas.MIS_COMPROBANTES:
+                aviso = _falta_clave_fiscal(existente, {**registro, "cuit": cuit})
+                if aviso:
+                    sin_clave.append(f"{razon}: {aviso}")
 
             if existente:
                 if not actualizar:
@@ -425,7 +425,11 @@ def alta_masiva(
                     crt_path=crt_path,
                     clave_fiscal_usuario=(
                         registro.get("clave_fiscal_usuario")
-                        or (cuit if fuente == FuenteVentas.MIS_COMPROBANTES else None)
+                        or (
+                            cuit
+                            if fuente == FuenteVentas.MIS_COMPROBANTES and es_persona_fisica(cuit)
+                            else None
+                        )
                     ),
                     clave_fiscal_password=crypto.cifrar(
                         registro.get("clave_fiscal_password")
@@ -450,6 +454,11 @@ def alta_masiva(
         click.echo("Usá --actualizar para completar los datos de los que ya existen.")
     for e in errores:
         click.echo(f"  !! {e}")
+    if sin_clave:
+        click.echo(f"\nSin Clave Fiscal ({len(sin_clave)}): quedan configurados, pero no "
+                   "van a descargar hasta que se cargue.")
+        for s in sin_clave:
+            click.echo(f"  -  {s}")
 
     sin_xubio = [r for r in registros if not r.get("xubio_client_id")]
     if sin_xubio and not errores:
@@ -483,6 +492,11 @@ def listar_clientes() -> None:
 @click.option("--solo-descargar", is_flag=True, help="Baja de ARCA sin subir a Xubio.")
 @click.option("--solo-subir", is_flag=True, help="Sube lo pendiente sin bajar de ARCA.")
 @click.option(
+    "--solo-compras",
+    is_flag=True,
+    help="Solo compras (clientes con fuente de compras 'mis_comprobantes').",
+)
+@click.option(
     "--igualmente",
     is_flag=True,
     help="Sincronizar aunque hoy no le toque según su día del mes.",
@@ -493,9 +507,14 @@ def sync(
     hasta: dt.datetime | None,
     solo_descargar: bool,
     solo_subir: bool,
+    solo_compras: bool,
     igualmente: bool,
 ) -> None:
-    """Corre la sincronización ARCA -> Xubio."""
+    """Corre la sincronización ARCA -> Xubio.
+
+    Las compras se incluyen solas para los clientes que tienen
+    'fuente_compras = mis_comprobantes'; al resto no se les tocan.
+    """
     if solo_descargar and solo_subir:
         raise click.ClickException("--solo-descargar y --solo-subir son excluyentes.")
 
@@ -520,6 +539,23 @@ def sync(
                 click.echo("Hoy no le toca a ningún cliente.")
                 return
 
+        if solo_compras:
+            from src.sync import maneja_compras
+
+            sin_compras = [c for c in objetivo if not maneja_compras(c)]
+            objetivo = [c for c in objetivo if maneja_compras(c)]
+            for c in sin_compras:
+                click.echo(
+                    f"  (se saltea {c.razon_social[:34]}: sus compras son "
+                    f"'{c.fuente_compras}', no las carga este programa)"
+                )
+            if not objetivo:
+                raise click.ClickException(
+                    "Ningún cliente tiene las compras a cargo de este programa. "
+                    "Se configura con: main.py cambiar-fuente-compras --cuit ... "
+                    "--fuente mis_comprobantes"
+                )
+
         for cliente in objetivo:
             d, h = rango_por_defecto(cliente)
             resultados.append(
@@ -530,6 +566,7 @@ def sync(
                     hasta=hasta.date() if hasta else h,
                     solo_descargar=solo_descargar,
                     solo_subir=solo_subir,
+                    solo_compras=solo_compras,
                 )
             )
 
@@ -626,12 +663,14 @@ def clientes_hoy(como_json: bool, igualmente: bool) -> None:
     is_flag=True,
     help="No descarga: entra al portal y guarda capturas y HTML de cada paso.",
 )
+@click.option("--recibidos", is_flag=True, help="Compras (solapa Recibidos) en vez de ventas.")
 def scrapear(
     cuit: str,
     desde: dt.datetime | None,
     hasta: dt.datetime | None,
     headed: bool,
     explorar: bool,
+    recibidos: bool,
 ) -> None:
     """Baja el CSV de Mis Comprobantes del portal de ARCA.
 
@@ -658,7 +697,8 @@ def scrapear(
         )
         try:
             ruta = fuente.descargar_csv(
-                cliente, desde_f, hasta_f, headless=not headed, explorar=explorar
+                cliente, desde_f, hasta_f, headless=not headed, explorar=explorar,
+                recibidos=recibidos,
             )
         except ExploracionTerminada as fin:
             click.echo(f"\n{fin}")
@@ -667,27 +707,34 @@ def scrapear(
             raise click.ClickException(str(exc)) from exc
 
     click.echo(f"\nCSV en {ruta}")
-    click.echo(f"Importalo con: main.py importar-csv --cuit {normalizar_cuit(cuit)} {ruta}")
+    extra = " --compras" if recibidos else ""
+    click.echo(
+        f"Importalo con: main.py importar-csv --cuit {normalizar_cuit(cuit)}{extra} {ruta}"
+    )
 
 
 @cli.command("importar-csv")
 @click.option("--cuit", required=True)
+@click.option("--compras", is_flag=True, help="Es un CSV de Recibidos (compras).")
 @click.argument("archivo", type=click.Path(exists=True, dir_okay=False))
-def importar_csv(cuit: str, archivo: str) -> None:
+def importar_csv(cuit: str, compras: bool, archivo: str) -> None:
     """Importa un CSV de Mis Comprobantes bajado a mano."""
     from src.afip.mis_comprobantes import MisComprobantes
-    from src.sync import Resultado, _persistir
+    from src.sync import Resultado, _persistir, _persistir_compra
 
     with get_session() as session:
         cliente = _buscar_cliente(session, cuit)
         if cliente is None:
             raise click.ClickException(f"No existe el cliente {cuit}")
 
-        resultado = Resultado(cuit=cuit, fuente="mis_comprobantes")
-        for cbte in MisComprobantes().importar_csv(archivo):
-            resultado.descargados += 1
-            if _persistir(session, cliente, cbte):
-                resultado.nuevos += 1
+        resultado = Resultado(cuit=cuit, fuente="mis_comprobantes", con_compras=compras)
+        for cbte in MisComprobantes().importar_csv(archivo, recibidos=compras):
+            if compras:
+                resultado.compras_descargadas += 1
+                resultado.compras_nuevas += _persistir_compra(session, cliente, cbte)
+            else:
+                resultado.descargados += 1
+                resultado.nuevos += _persistir(session, cliente, cbte)
 
     click.echo(resultado.resumen())
 
@@ -1003,7 +1050,14 @@ def cambiar_fuente(
             anterior = cliente.fuente_ventas
             cliente.fuente_ventas = fuente
             _completar_defaults(cliente, fuente, dry_run=False)
-            click.echo(f"  {cliente.razon_social[:38]:<38} {anterior} -> {fuente}")
+            aviso = (
+                _falta_clave_fiscal(cliente, {})
+                if fuente == FuenteVentas.MIS_COMPROBANTES else None
+            )
+            click.echo(
+                f"  {cliente.razon_social[:38]:<38} {anterior} -> {fuente}"
+                + (f"   ({aviso})" if aviso else "")
+            )
 
 
 @cli.command("cambiar-ambiente")
@@ -1189,6 +1243,64 @@ def calendario(cuits: tuple[str, ...], dia: int | None) -> None:
             click.echo(f"  {cliente.razon_social[:38]:<38} {cuando}")
 
 
+@cli.command("verificar")
+@click.option("--cuit", "cuits", multiple=True, help="Repetible. Vacío = todos los que tienen Clave Fiscal.")
+@click.option("--anio", type=int, default=lambda: dt.date.today().year, show_default="año en curso")
+@click.option("--solo-pendientes", is_flag=True, help="Saltear los meses que ya dieron bien.")
+def verificar(cuits: tuple[str, ...], anio: int, solo_pendientes: bool) -> None:
+    """Compara mes a mes lo que dice ARCA con lo que hay en Xubio (solo lee).
+
+    El resultado se ve en la pantalla de monitoreo del panel.
+    """
+    from src.verificacion import verificar_cliente
+
+    with get_session() as session:
+        if cuits:
+            clientes = [c for c in (_buscar_cliente(session, x) for x in cuits) if c]
+        else:
+            clientes = [
+                c for c in session.query(Cliente).order_by(Cliente.razon_social)
+                if c.clave_fiscal_password
+            ]
+        for cliente in clientes:
+            click.echo(f"{cliente.razon_social[:40]:<40} verificando {anio}...")
+            cuenta = verificar_cliente(session, cliente, anio, solo_pendientes=solo_pendientes)
+            session.commit()
+            resumen = ", ".join(f"{k.replace('_', ' ')}: {v}" for k, v in sorted(cuenta.items()))
+            click.echo(f"  {resumen or 'nada para verificar'}")
+
+
+@cli.command("libro-iva")
+@click.option("--cuit", required=True)
+@click.option("--periodo", "periodos", multiple=True, required=True,
+              help="AAAA-MM. Repetible.")
+@click.option("--headed", is_flag=True, help="Navegador visible.")
+def libro_iva(cuit: str, periodos: tuple[str, ...], headed: bool) -> None:
+    """Lee el Libro IVA presentado en Portal IVA (solo lectura, no guarda nada).
+
+    Sirve para verificar el acceso y ver cuántas compras tiene cada libro.
+    """
+    from src.afip.portal_iva import PortalIVA
+
+    try:
+        pedidos = [tuple(int(x) for x in p.split("-")) for p in periodos]
+    except ValueError:
+        raise click.ClickException("El período va como AAAA-MM, por ejemplo 2026-10.")
+    with get_session() as session:
+        cliente = _buscar_cliente(session, cuit)
+        if cliente is None:
+            raise click.ClickException(f"No existe el cliente {cuit}")
+        session.expunge(cliente)
+    for (anio, mes), libro in PortalIVA().libros_de_compras(cliente, pedidos, headless=not headed).items():
+        if libro is None:
+            click.echo(f"  {mes:02d}/{anio}: todavía no presentado")
+        else:
+            click.echo(
+                f"  {mes:02d}/{anio}: presentado el {libro.presentado_el:%d/%m/%Y} "
+                f"({libro.secuencia}), {len(libro.compras)} compras"
+            )
+
+
 @cli.command("cambiar-fuente-compras")
 @click.option("--cuit", "cuits", multiple=True, required=True, help="Repetible.")
 @click.option("--fuente", type=click.Choice(FuenteCompras.TODAS), required=True)
@@ -1267,6 +1379,54 @@ def mapear_producto(cuit: str, alicuota: str, producto_id: str) -> None:
     click.echo(f"Mapeo actual: {mapa}")
 
 
+@cli.command("mapear-compras")
+@click.option("--cuit", required=True)
+@click.option(
+    "--producto-id",
+    help="Producto de Xubio para el renglón de la compra.",
+)
+@click.option(
+    "--percepcion-id",
+    help="Percepción de Xubio donde va 'Otros Tributos' (el CSV no los desglosa).",
+)
+def mapear_compras(cuit: str, producto_id: str | None, percepcion_id: str | None) -> None:
+    """Configura cómo se cargan las compras de un cliente en Xubio.
+
+    Solo hay un modo, el de los clientes sin crédito fiscal (exentos en IVA y
+    monotributistas): cada compra va en un renglón
+    sin IVA por el total menos los tributos, y los tributos como una
+    percepción. Es como quedan las importadas en Xubio desde el CSV de Portal IVA. Los IDs
+    salen de 'analizar-xubio' o de compras ya cargadas.
+    """
+    from src.xubio.mapeo import CONFIG_COMPRAS, MODO_COMPRAS_SIN_IVA
+
+    if not (producto_id or percepcion_id):
+        raise click.ClickException("Indicá --producto-id, --percepcion-id o los dos.")
+
+    with get_session() as session:
+        cliente = _buscar_cliente(session, cuit)
+        if cliente is None:
+            raise click.ClickException(f"No existe el cliente {cuit}")
+
+        conf = dict(cliente.config_xubio or {})
+        compras = dict(conf.get(CONFIG_COMPRAS) or {})
+        compras["modo"] = MODO_COMPRAS_SIN_IVA
+        if producto_id:
+            compras["producto_id"] = producto_id
+        if percepcion_id:
+            compras["percepcion_id"] = percepcion_id
+        conf[CONFIG_COMPRAS] = compras
+        cliente.config_xubio = conf  # reasignar: SQLAlchemy no ve cambios dentro del JSON
+
+    click.echo(f"{cliente.razon_social}: compras -> {compras}")
+    if cliente.fuente_compras != "mis_comprobantes":
+        click.echo(
+            f"  Ojo: sus compras figuran como '{cliente.fuente_compras}'. Para que este "
+            f"programa las cargue: main.py cambiar-fuente-compras --cuit "
+            f"{cliente.cuit} --fuente mis_comprobantes"
+        )
+
+
 @cli.command("ver-config")
 @click.option("--cuit", required=True)
 def ver_config(cuit: str) -> None:
@@ -1295,8 +1455,12 @@ def ver_config(cuit: str) -> None:
 
 @cli.command("pendientes")
 @click.option("--cuit")
-def ver_pendientes(cuit: str | None) -> None:
+@click.option("--compras", is_flag=True, help="Compras en vez de ventas.")
+def ver_pendientes(cuit: str | None, compras: bool) -> None:
     """Lista los comprobantes que todavía no entraron en Xubio."""
+    if compras:
+        _compras_pendientes(cuit)
+        return
     with get_session() as session:
         consulta = session.query(Comprobante).filter(
             Comprobante.estado_sync.in_((EstadoSync.PENDIENTE, EstadoSync.ERROR))
@@ -1313,6 +1477,29 @@ def ver_pendientes(cuit: str | None) -> None:
             click.echo(
                 f"{c.fecha}  {c.tipo_cbte:>3}-{c.pto_vta:05d}-{c.nro:08d}  "
                 f"{c.imp_total:>12}  {c.estado_sync}{marca}"
+            )
+            if c.error_sync:
+                click.echo(f"     -> {c.error_sync[:180]}")
+
+
+def _compras_pendientes(cuit: str | None) -> None:
+    from src.database.models import ComprobanteCompra
+
+    with get_session() as session:
+        consulta = session.query(ComprobanteCompra).filter(
+            ComprobanteCompra.estado_sync.in_((EstadoSync.PENDIENTE, EstadoSync.ERROR))
+        )
+        if cuit:
+            consulta = consulta.join(Cliente).filter(Cliente.cuit == normalizar_cuit(cuit))
+
+        filas = consulta.order_by(ComprobanteCompra.fecha).limit(200).all()
+        if not filas:
+            click.echo("No hay compras pendientes.")
+            return
+        for c in filas:
+            click.echo(
+                f"{c.fecha}  {c.tipo_cbte:>3}-{c.pto_vta:05d}-{c.nro:08d}  "
+                f"{c.emisor_cuit:<11}  {c.imp_total:>12}  {c.estado_sync}"
             )
             if c.error_sync:
                 click.echo(f"     -> {c.error_sync[:180]}")
